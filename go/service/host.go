@@ -138,7 +138,7 @@ func (h *Host) Serve(ctx context.Context) error {
 				ctx, done := wire.CallContext(call.WaitContext(), call.Frame)
 				dispatcher := wire.LendingDispatcher{HandlerFor: func(ctx context.Context) wire.Lending { return &receiver{host: h, call: call, ctx: ctx} }}
 				var reply []byte
-				reply, err = dispatcher.ExchangeFrameContext(ctx, call.Frame)
+				reply, err = dispatcher.ExchangeFrameContext(listen.DispatchContext(ctx, call), call.Frame)
 				if err == nil {
 					if err = ctx.Err(); err == nil {
 						err = call.Reply(reply)

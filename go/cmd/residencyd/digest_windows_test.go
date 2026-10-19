@@ -15,11 +15,11 @@ import (
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/snapshot"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	loan "github.com/openabstractions/abstraction-storage/go/abstraction/storage/loan"
+	"github.com/openabstractions/abstraction-storage/go/modelpack"
 	"golang.org/x/sys/windows"
 )
 
@@ -84,7 +84,7 @@ func TestResidencydNeverLendsAFileRewrittenAfterItsDigestWasRecorded(t *testing.
 	if err := os.MkdirAll(filepath.Dir(store), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Dir: store, KeepPlain: true, Logf: t.Logf})
+	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Context: t.Context(), Dir: store, KeepPlain: true, Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}

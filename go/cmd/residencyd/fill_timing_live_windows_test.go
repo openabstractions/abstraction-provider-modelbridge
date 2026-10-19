@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	storagefiles "github.com/openabstractions/abstraction-storage/go/modelfiles"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -81,7 +82,7 @@ func TestLiveFillTiming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, err := modelfiles.OpenSpanRecords(filepath.Join(t.TempDir(), "spans"))
+	records, err := storagefiles.OpenSpanRecords(filepath.Join(t.TempDir(), "spans"))
 	if err != nil {
 		t.Fatal(err)
 	}

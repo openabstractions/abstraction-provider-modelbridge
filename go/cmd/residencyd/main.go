@@ -28,8 +28,6 @@ import (
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
-	"github.com/openabstractions/abstraction-provider-kit/go/modelfiles"
-	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
 	"github.com/openabstractions/abstraction-provider-kit/go/providerhost"
 	"github.com/openabstractions/abstraction-provider-kit/go/residency"
@@ -37,6 +35,7 @@ import (
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
+	"github.com/openabstractions/abstraction-storage/go/modelpack"
 
 	"github.com/openabstractions/abstraction-provider-modelbridge/go/bridge"
 )
@@ -66,7 +65,8 @@ Options:
                            elsewhere. Absolute paths and full named pipes are
                            used verbatim.
   --state DIR              this provider's own state directory; OA's span
-                           records of filled models live in it
+                           records of filled models live in it when there
+                           is no model store
   --borrower-program P     absolute path of an engine provider granted
                            abstraction.storage/borrow; repeatable. The default
                            is modelhostd and pytorchd beside residencyd.
@@ -199,8 +199,12 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 				logger.Warn("a recorded digest failed its proof; the model is read from its file and the file is hashed again", "model", model, "role", p.Role)
 			}
 			markDamaged(catalogue, logger, model, p)
-		}}
-	if options.Records, err = modelfiles.OpenSpanRecords(filepath.Join(*state, "spans")); err != nil {
+		},
+		// A proof behind a load waits for mains power.
+		OnBattery: modelpack.SystemPackConditions().OnBattery}
+	// The span records live in the model store's spans folder, where the
+	// store's owner reads each proof; in the state folder without a store.
+	if options.Records, err = modelpack.OpenLenderRecords(ctx, *modelStore, *state, options.Logf); err != nil {
 		logger.Warn("span records unavailable; every fill hashes its model whole", "error", err)
 		options.Records = nil
 	}
@@ -241,7 +245,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		logger.Info("no --hold card:N: every model is lent from memory")
 	}
 	if *modelStore != "" {
-		if l, err := modelpack.OpenLoader(*modelStore, modelpack.LoaderOptions{Name: "residency", Profile: "residency",
+		if l, err := modelpack.OpenLoader(*modelStore, modelpack.LoaderOptions{Context: ctx, Name: "residency", Profile: "residency",
 			Missing: errors.New("no NPU decoding kit is installed"),
 			Logf:    func(format string, a ...any) { logger.Info(fmt.Sprintf(format, a...)) }}); err == nil {
 			options.Packages, catalogue = l, l.Catalogue()

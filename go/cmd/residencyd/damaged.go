@@ -3,8 +3,8 @@ package main
 import (
 	"log/slog"
 
-	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-provider-kit/go/residency"
+	"github.com/openabstractions/abstraction-storage/go/modelpack"
 )
 
 // markDamaged marks the file a proof found other bytes in as damaged in
