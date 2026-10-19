@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"os"
+	"strings"
 
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
@@ -52,4 +53,27 @@ func (l *LocalStores) ContentProof(store, id string) (content.Object, bool) {
 		return content.Object{Locator: e.Locator, Size: e.Size, Modified: source.Stamp(info.ModTime()), Digest: "sha256:" + sum, Evidence: content.EvidenceHashed}, true
 	}
 	return content.Object{}, false
+}
+
+// ReportDamage reports that the file at path did not hash to digest, a
+// canonical sha256: digest, through Damage, and reports whether a report
+// was sent. The inventory's owner hashes the file again; nothing here
+// writes its record.
+func (l *LocalStores) ReportDamage(path, digest string) bool {
+	if l.Damage == nil {
+		return false
+	}
+	l.Damage(path, strings.TrimPrefix(digest, "sha256:"))
+	return true
+}
+
+// HeldDigest answers the digest the inventory's record holds for the file
+// the caller holds open as f at path, when the record's size, time and
+// stamp still match that handle (Digests.RecordedHeld). It hashes nothing.
+func (l *LocalStores) HeldDigest(f *os.File, path string) (string, bool) {
+	digests := l.Env.Digests
+	if digests == nil {
+		digests = source.NewDigests(l.Env.DigestRecordPath())
+	}
+	return digests.RecordedHeld(f, path)
 }

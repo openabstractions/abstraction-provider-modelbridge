@@ -1,6 +1,8 @@
 package bridge
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -62,18 +64,25 @@ func OSLinker() Linker {
 // answer. A copy is made only when copy is true and no link can be placed;
 // otherwise the refusal is a LinkRefusedError, which is ErrLinkRefused.
 func (l Linker) Place(source, link string, copy bool) (wire.Link, error) {
+	kind, _, err := l.place(source, link, copy, nil)
+	return kind, err
+}
+
+// place is Place. A copy reads from, when it is set, from its start, and
+// answers the copied bytes' digest beside the kind.
+func (l Linker) place(source, link string, copy bool, from *os.File) (wire.Link, string, error) {
 	refused := &LinkRefusedError{}
 	if !l.SymlinksRefused && l.Symlink != nil {
 		err := l.Symlink(source, link)
 		if err == nil {
-			return wire.LinkSymbolic, nil
+			return wire.LinkSymbolic, "", nil
 		}
 		// A link that already exists is the caller's mistake, not a refusal.
 		if _, statErr := os.Lstat(link); statErr == nil {
-			return 0, os.ErrExist
+			return 0, "", os.ErrExist
 		}
 		if !symlinkRefused(err) {
-			return 0, fmt.Errorf("modelbridge: symbolic link: %w", err)
+			return 0, "", fmt.Errorf("modelbridge: symbolic link: %w", err)
 		}
 		refused.Symbolic = err
 	}
@@ -81,29 +90,30 @@ func (l Linker) Place(source, link string, copy bool) (wire.Link, error) {
 	if l.SameVolume != nil {
 		same, err = l.SameVolume(source, link)
 		if err != nil {
-			return 0, err
+			return 0, "", err
 		}
 	}
 	if same && l.Hardlink != nil {
 		err := l.Hardlink(source, link)
 		if err == nil {
-			return wire.LinkHard, nil
+			return wire.LinkHard, "", nil
 		}
 		if _, statErr := os.Lstat(link); statErr == nil {
-			return 0, os.ErrExist
+			return 0, "", os.ErrExist
 		}
 		if !hardlinkRefused(err) && !errors.Is(err, ErrLinkRefused) {
-			return 0, fmt.Errorf("modelbridge: hard link: %w", err)
+			return 0, "", fmt.Errorf("modelbridge: hard link: %w", err)
 		}
 		refused.Hard = err
 	}
 	if !copy {
-		return 0, refused
+		return 0, "", refused
 	}
-	if err := copyFile(source, link); err != nil {
-		return 0, err
+	sum, err := copyFile(source, link, from)
+	if err != nil {
+		return 0, "", err
 	}
-	return wire.LinkCopy, nil
+	return wire.LinkCopy, sum, nil
 }
 
 // SameVolume reports whether two paths can hold a hard link between them: the
@@ -122,27 +132,38 @@ func SameVolume(source, link string) (bool, error) {
 }
 
 // copyFile writes a whole copy, which a lend counts as a copy and never as a
-// link. It refuses to overwrite.
-func copyFile(source, target string) error {
-	in, err := os.Open(source)
-	if err != nil {
-		return err
+// link, and answers the digest of the bytes it copied. It reads from, when
+// set, from its start, and source otherwise. It refuses to overwrite.
+func copyFile(source, target string, from *os.File) (string, error) {
+	var in io.Reader
+	if from != nil {
+		if _, err := from.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		in = from
+	} else {
+		f, err := os.Open(source)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		in = f
 	}
-	defer in.Close()
 	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if _, copyErr := io.Copy(out, in); copyErr != nil {
+	h := sha256.New()
+	if _, copyErr := io.Copy(io.MultiWriter(out, h), in); copyErr != nil {
 		created, statErr := out.Stat()
 		closeErr := out.Close()
-		return failedCopy(target, created, errors.Join(copyErr, statErr, closeErr))
+		return "", failedCopy(target, created, errors.Join(copyErr, statErr, closeErr))
 	}
 	created, statErr := out.Stat()
 	if err := out.Close(); err != nil {
-		return failedCopy(target, created, errors.Join(err, statErr))
+		return "", failedCopy(target, created, errors.Join(err, statErr))
 	}
-	return nil
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func failedCopy(target string, created os.FileInfo, primary error) error {

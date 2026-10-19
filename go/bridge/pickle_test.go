@@ -45,9 +45,9 @@ func TestLendRefusesPickles(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := source.Env{GOOS: runtime.GOOS, Home: filepath.Join(base, "home"), Getenv: func(string) string { return "" },
-		Config: source.Config{ComfyUI: []string{srcInstall}}}
+		Config: comfyuiConfig(srcInstall)}
 	src := bridge.NewLocalStores(env)
-	b := bridge.New(src, open(t, filepath.Join(base, "state", "lends.json")), bridge.OSLinker(), bridge.ComfyUI{Env: comfyuiEnv(install)})
+	b := bridge.New(src, open(t, filepath.Join(base, "state", "lends.json")), bridge.OSLinker(), comfyuiLayout(comfyuiEnv(install)))
 
 	for _, id := range []string{"upscale_models/4x-esrgan.pth", "upscale_models/pytorch_model.bin"} {
 		if _, err := src.Resolve("comfyui", id, bridge.Accepts{Kinds: []bridge.BindingKind{bridge.BindRegion, bridge.BindFile}}); !errors.Is(err, bridge.ErrPickle) {

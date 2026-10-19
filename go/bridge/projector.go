@@ -2,6 +2,8 @@ package bridge
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -228,21 +230,60 @@ func bindProjector(store, root string, files projectorFiles, candidates []projec
 
 // projectorManifest reports whether a manifest's weights entry is a vision
 // projector: by its entry role, its descriptor's component role, its name,
-// or its GGUF header.
+// or what the file's own header states in the format its leading bytes
+// name.
 func projectorManifest(m content.Manifest, entry content.Entry, files projectorFiles) bool {
 	if entry.Role == source.RoleProjector || m.Descriptor["role"] == source.RoleProjector || source.RoleOf(entry.Locator) == source.RoleProjector {
 		return true
-	}
-	if !strings.HasSuffix(strings.ToLower(entry.Locator), ".gguf") {
-		return false
 	}
 	file, err := files.open(entry.Locator)
 	if err != nil {
 		return false
 	}
 	defer file.Close()
-	g, err := gguf.ReadFrom(file.File())
-	return err == nil && (g.Type == "mmproj" || g.Architecture == "clip")
+	return projectorHeader(file.File())
+}
+
+// projectorStatedBy are the header words that make a file a projector: its
+// type "mmproj" or its architecture "clip", in any model format.
+func projectorStatedBy(kind, architecture string) bool {
+	return strings.EqualFold(kind, "mmproj") || strings.EqualFold(architecture, "clip")
+}
+
+// safetensorsHeaderBudget bounds the safetensors header a projector check
+// reads.
+const safetensorsHeaderBudget = 8 << 20
+
+// projectorHeader reports whether the header of f states a projector. A
+// GGUF file states it in its general fields, a safetensors file in its
+// __metadata__ "type" or "architecture".
+func projectorHeader(f io.ReadSeeker) bool {
+	var lead [8]byte
+	if _, err := io.ReadFull(f, lead[:]); err != nil {
+		return false
+	}
+	if string(lead[:4]) == gguf.Magic {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return false
+		}
+		g, err := gguf.ReadFrom(f)
+		return err == nil && projectorStatedBy(g.Type, g.Architecture)
+	}
+	n := binary.LittleEndian.Uint64(lead[:])
+	if n < 2 || n > safetensorsHeaderBudget {
+		return false
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(f, b); err != nil || b[0] != '{' {
+		return false
+	}
+	var h struct {
+		Metadata map[string]string `json:"__metadata__"`
+	}
+	if json.Unmarshal(b, &h) != nil {
+		return false
+	}
+	return projectorStatedBy(h.Metadata["type"], h.Metadata["architecture"])
 }
 
 // projectorFiles opens files below a store's root. linked is the store

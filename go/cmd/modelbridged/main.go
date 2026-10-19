@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -38,7 +39,7 @@ force.
 Usage:
   modelbridged serve --endpoint NAME --state DIR [--runtime-program PATH]
                      [--config FILE] [--home DIR]
-                     [--lemonade-base URL]
+                     [--lemonade-base URL] [--layouts DIR]
   modelbridged lends --state DIR
   modelbridged help
 
@@ -72,12 +73,17 @@ Options:
                         lemonade is refused unsupported_engine: this provider
                         never edits another program's configuration file.
 
+  --layouts DIR        the folder of engine folder layouts, one JSON file each,
+                        which an engine's integration places; default the
+                        layouts folder beside this program. A layout names the
+                        engine, the store whose root is its models folder and
+                        the folder below it for each kind.
+
 Engines: lmstudio (its own models folder, every kind under the one root),
 lemonade (an OA-managed directory registered as its extra_models_dir, every
-kind under the one root), comfyui (its own models folder, one subfolder per
-classified kind: checkpoints, loras, vae, clip, unet, diffusion_models,
-controlnet, embeddings, upscale_models, clip_vision, text_encoders; an object
-this provider cannot classify into one of those is refused unsupported_engine).
+kind under the one root), and each declared layout (one folder per kind; an
+object this provider cannot classify into one of its kinds is refused
+unsupported_engine).
 
 Rights: the runtime decides abstraction.storage/lend on resource engine:<name>
 for the calling program before it forwards a call here. This command derives
@@ -121,7 +127,7 @@ func wantsHelp(args []string) bool {
 }
 
 // compose builds the bridge one command uses.
-func compose(state, config, home, lemonadeBase string, getenv func(string) string) (*bridge.Bridge, error) {
+func compose(ctx context.Context, state, config, home, lemonadeBase, layouts string, getenv func(string) string) (*bridge.Bridge, error) {
 	cfg, err := source.LoadConfig(config)
 	if err != nil {
 		return nil, fmt.Errorf("configuration: %w", err)
@@ -150,12 +156,25 @@ func compose(state, config, home, lemonadeBase string, getenv func(string) strin
 	engines := []bridge.Engine{
 		bridge.LMStudio{Env: env},
 		bridge.Lemonade{Directory: filepath.Join(state, "lent", "lemonade"), Base: lemonadeBase, Client: engineClient},
-		bridge.ComfyUI{Env: env},
 	}
-	return bridge.New(bridge.NewLocalStores(env), ledger, bridge.OSLinker(), engines...), nil
+	var kindStores []string
+	located := bridge.RuntimeStoreLocator(ctx, getenv)
+	for _, layout := range bridge.ReadFolderLayouts(layouts, env, func(format string, a ...any) { slog.Warn(fmt.Sprintf(format, a...)) }) {
+		layout.Located = located
+		engines = append(engines, layout)
+		kindStores = append(kindStores, layout.Store)
+	}
+	bridge.ClassifyKindsIn(kindStores...)
+	stores := bridge.NewLocalStores(env)
+	stores.Served = bridge.RuntimeStorePage(ctx, getenv)
+	stores.Damage = bridge.RuntimeDamageReports(ctx, env, getenv, func(format string, a ...any) { slog.Warn(fmt.Sprintf(format, a...)) })
+	return bridge.New(stores, ledger, bridge.OSLinker(), engines...), nil
 }
 
 func runServe(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	// parent is the process's one root; the damage reports and the host
+	// derive from it.
+	parent := context.Background()
 	if wantsHelp(args) {
 		if _, err := io.WriteString(stdout, usage); err != nil {
 			return 1
@@ -172,6 +191,7 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	config := fs.String("config", getenv("INVENTORYD_CONFIG"), "")
 	home := fs.String("home", "", "")
 	lemonade := fs.String("lemonade-base", getenv("LEMONADE_BASE"), "")
+	layouts := fs.String("layouts", defaultLayouts(), "")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -192,7 +212,7 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		fmt.Fprintf(stderr, "modelbridged serve: %v\n", err)
 		return 2
 	}
-	b, err := compose(*state, *config, *home, *lemonade, getenv)
+	b, err := compose(parent, *state, *config, *home, *lemonade, *layouts, getenv)
 	if err != nil {
 		//unchecked: CLI output; the process exit code, not a returned error, already reports the outcome
 		fmt.Fprintf(stderr, "modelbridged serve: %v\n", err)
@@ -208,7 +228,7 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		//unchecked: callback has no return path; a failed diagnostic cannot turn a failed call into a success
 		fmt.Fprintf(stderr, "modelbridged serve: call: %v\n", err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt)
 	defer stop()
 	//unchecked: CLI output; the process exit code, not a returned error, already reports the outcome
 	fmt.Fprintf(stdout, "modelbridged serving abstraction.storage/lend@1 on %s\n", address)
@@ -338,4 +358,14 @@ func serveEndpoint(value string) (string, error) {
 		return "", fmt.Errorf("resolve short endpoint (names use [a-z0-9-]+; use an explicit absolute endpoint path for other names): %w", err)
 	}
 	return address, nil
+}
+
+// defaultLayouts is the layouts folder beside this program, or empty when
+// the program's own path is unknown.
+func defaultLayouts() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(exe), "layouts")
 }

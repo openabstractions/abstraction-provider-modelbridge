@@ -24,7 +24,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelfiles"
 	"github.com/openabstractions/abstraction-provider-kit/go/residency"
-	res "github.com/openabstractions/abstraction-resource/go/client"
+	res "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	loan "github.com/openabstractions/abstraction-storage/go/abstraction/storage/loan"
 	"golang.org/x/sys/windows"
 )
@@ -154,16 +154,16 @@ func (g *liveGroups) record(call string) (res.GroupChangeResult, error) {
 	return res.GroupChangeResult{Outcome: res.GroupChangeOutcomeApplied, Borrowers: 1}, nil
 }
 
-func (g *liveGroups) AddBorrower(_ context.Context, holding, lease, program string) (res.GroupChangeResult, error) {
+func (g *liveGroups) AddBorrower(holding, lease, program string) (res.GroupChangeResult, error) {
 	if !identity.SameSubjectProgram(program, g.program) {
 		return g.record("refused " + holding + " " + lease + " " + program)
 	}
 	return g.record("add " + holding + " " + lease)
 }
-func (g *liveGroups) RemoveBorrower(_ context.Context, holding, lease string) (res.GroupChangeResult, error) {
+func (g *liveGroups) RemoveBorrower(holding, lease string) (res.GroupChangeResult, error) {
 	return g.record("remove " + holding + " " + lease)
 }
-func (g *liveGroups) YieldBorrowers(_ context.Context, holding, reason string) (res.GroupChangeResult, error) {
+func (g *liveGroups) YieldBorrowers(holding, reason string) (res.GroupChangeResult, error) {
 	return g.record("yield " + holding + " " + reason)
 }
 

@@ -2,6 +2,7 @@ package bridge_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,10 +13,39 @@ import (
 	wire "github.com/openabstractions/abstraction-storage/go/abstraction/storage/lend"
 )
 
-// comfyuiEnv is a ComfyUI engine pointed at one operator-configured install
-// directory, the way modelbridged's own --config would name one.
+// comfyuiEnv is a ComfyUI engine over one install directory: its models
+// folder is the store comfyui, as the ComfyUI package serves it.
 func comfyuiEnv(install string) source.Env {
-	return source.Env{Config: source.Config{ComfyUI: []string{install}}}
+	return source.Env{Config: comfyuiConfig(install)}
+}
+
+// comfyuiConfig names install's models folder as the store comfyui held by
+// comfyui.
+func comfyuiConfig(installs ...string) source.Config {
+	var c source.Config
+	for i, install := range installs {
+		store := "comfyui"
+		if i > 0 {
+			store = fmt.Sprintf("comfyui#%d", i+1)
+		}
+		c.ExtraRoots = append(c.ExtraRoots, source.ExtraRoot{Store: store, Path: filepath.Join(install, "models"), Holder: "comfyui"})
+	}
+	return c
+}
+
+// layoutFolders is the fixture layout's kind table, the shape the ComfyUI
+// integration declares.
+var layoutFolders = map[string]string{
+	"checkpoints": "checkpoints", "loras": "loras", "vae": "vae", "clip": "clip", "unet": "unet",
+	"diffusion_models": "diffusion_models", "controlnet": "controlnet", "embeddings": "embeddings",
+	"upscale_models": "upscale_models", "clip_vision": "clip_vision", "text_encoders": "text_encoders",
+}
+
+// comfyuiLayout is the ComfyUI engine as a declared folder layout over env,
+// with its store's objects classified by kind.
+func comfyuiLayout(env source.Env) bridge.FolderLayout {
+	bridge.ClassifyKindsIn("comfyui")
+	return bridge.FolderLayout{Engine: "comfyui", Store: "comfyui", Folders: layoutFolders, Env: env}
 }
 
 // KindOf reads a kind only from an object's own name inside a native ComfyUI
@@ -23,6 +53,7 @@ func comfyuiEnv(install string) source.Env {
 // store, including a comfyui-extra claim that points at another program's own
 // folder layout, names no kind rather than guessing one.
 func TestKindOfClassifiesOnlyNativeComfyUIStores(t *testing.T) {
+	bridge.ClassifyKindsIn("comfyui")
 	for _, c := range []struct{ store, locator, want string }{
 		{"comfyui", "checkpoints/sd15.safetensors", "checkpoints"},
 		{"comfyui", "text_encoders/umt5_xxl_fp16.safetensors", "text_encoders"},
@@ -42,13 +73,13 @@ func TestKindOfClassifiesOnlyNativeComfyUIStores(t *testing.T) {
 // openabstractions-lend, the same shape MODELBRIDGE-L7 already states for LM Studio.
 func TestComfyUIRootMapsEveryKnownKindToItsFolder(t *testing.T) {
 	root := t.TempDir()
-	for _, folder := range bridge.ComfyUIFolders {
+	for _, folder := range layoutFolders {
 		if err := os.MkdirAll(filepath.Join(root, "models", folder), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	eng := bridge.ComfyUI{Env: comfyuiEnv(root)}
-	for kind, folder := range bridge.ComfyUIFolders {
+	eng := comfyuiLayout(comfyuiEnv(root))
+	for kind, folder := range layoutFolders {
 		got, err := eng.Root(bridge.Object{Kind: kind, File: kind + ".safetensors"})
 		if err != nil {
 			t.Fatalf("kind %s: %v", kind, err)
@@ -70,7 +101,7 @@ func TestComfyUIRootRefusesAnUnmappableOrUnclassifiedKind(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "models"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	eng := bridge.ComfyUI{Env: comfyuiEnv(root)}
+	eng := comfyuiLayout(comfyuiEnv(root))
 	for _, o := range []bridge.Object{
 		{Kind: "hypernetworks", File: "style.pt"},
 		{Kind: "", File: "unknown.safetensors"},
@@ -84,7 +115,7 @@ func TestComfyUIRootRefusesAnUnmappableOrUnclassifiedKind(t *testing.T) {
 // comfyuiMachine lays out a checkpoint in one native ComfyUI store and a
 // second installed ComfyUI's own models tree, with no extra_model_paths.yaml,
 // the shape a lend between two installations is.
-func comfyuiMachine(t *testing.T) (store, bridge.ComfyUI, string, string) {
+func comfyuiMachine(t *testing.T) (store, bridge.FolderLayout, string, string) {
 	t.Helper()
 	base := t.TempDir()
 	src := filepath.Join(base, "store")
@@ -100,7 +131,7 @@ func comfyuiMachine(t *testing.T) (store, bridge.ComfyUI, string, string) {
 		t.Fatal(err)
 	}
 	st := store{name: "comfyui", root: src, objects: map[string]string{"sd15": locator}}
-	eng := bridge.ComfyUI{Env: comfyuiEnv(install)}
+	eng := comfyuiLayout(comfyuiEnv(install))
 	return st, eng, filepath.Join(base, "state", "lends.json"), install
 }
 
@@ -149,7 +180,7 @@ func TestLendToComfyUIRefusesAnObjectWithNoClassifiedKind(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(install, "models", "checkpoints"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	eng := bridge.ComfyUI{Env: comfyuiEnv(install)}
+	eng := comfyuiLayout(comfyuiEnv(install))
 	b := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
 
 	result := b.Lend(context.Background(), "huggingface", "manifest-1", "comfyui", false)
@@ -181,7 +212,7 @@ func TestLendRefusesAKindComfyUIHasNoFolderFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := store{name: "comfyui", root: src, objects: map[string]string{"style": locator}}
-	eng := bridge.ComfyUI{Env: comfyuiEnv(install)}
+	eng := comfyuiLayout(comfyuiEnv(install))
 	b := bridge.New(st, open(t, filepath.Join(base, "state", "lends.json")), bridge.OSLinker(), eng)
 
 	result := b.Lend(context.Background(), "comfyui", "style", "comfyui", false)
@@ -190,5 +221,52 @@ func TestLendRefusesAKindComfyUIHasNoFolderFor(t *testing.T) {
 	}
 	if result.Detail == "" {
 		t.Fatal("an unsupported kind carries no reason")
+	}
+}
+
+// A layout file an integration places becomes an engine: its declared kinds
+// lend under its folders, and a file that names a folder outside one plain
+// name is left out with one warning.
+func TestReadFolderLayoutsMakesEachDeclaredLayoutAnEngine(t *testing.T) {
+	dir := t.TempDir()
+	good := `{"engine":"fixture","store":"comfyui","folders":{"checkpoints":"checkpoints"}}`
+	bad := `{"engine":"escape","store":"comfyui","folders":{"checkpoints":"../outside"}}`
+	if err := os.WriteFile(filepath.Join(dir, "a.json"), []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.json"), []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	install := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(install, "models", "checkpoints"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var warned []string
+	layouts := bridge.ReadFolderLayouts(dir, comfyuiEnv(install), func(format string, a ...any) { warned = append(warned, format) })
+	if len(layouts) != 1 || layouts[0].Name() != "fixture" || len(warned) != 1 {
+		t.Fatalf("layouts %+v, warnings %v", layouts, warned)
+	}
+	root, err := layouts[0].Root(bridge.Object{Kind: "checkpoints", File: "sd15.safetensors"})
+	if want := filepath.Join(install, "models", "checkpoints", bridge.LendDirectory); err != nil || root != want {
+		t.Fatalf("root %q %v, want %q", root, err, want)
+	}
+}
+
+// A store that the engine's own package serves to the runtime's inventory is
+// found there: no adapter of this provider discovers it, and the layout's
+// Located answers its models folder.
+func TestALayoutFindsItsStoreInTheRuntimesInventory(t *testing.T) {
+	models := filepath.Join(t.TempDir(), "models")
+	eng := bridge.FolderLayout{Engine: "comfyui", Store: "comfyui", Folders: map[string]string{"loras": "loras"},
+		Adapters: []source.Adapter{},
+		Located: func(store string) (string, bool, error) {
+			if store != "comfyui" {
+				return "", false, nil
+			}
+			return models, true, nil
+		}}
+	got, err := eng.Root(bridge.Object{Kind: "loras", File: "detail.safetensors"})
+	if want := filepath.Join(models, "loras", bridge.LendDirectory); err != nil || got != want {
+		t.Fatalf("root %q, %v; wanted %q", got, err, want)
 	}
 }

@@ -2,7 +2,7 @@ package bridge_test
 
 import (
 	"errors"
-	"github.com/openabstractions/abstraction-provider-modelbridge/go/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"os"
 	"path/filepath"
 	"testing"

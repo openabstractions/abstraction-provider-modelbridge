@@ -3,7 +3,7 @@ package bridge_test
 import (
 	"encoding/binary"
 	"errors"
-	"github.com/openabstractions/abstraction-provider-modelbridge/go/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"os"
 	"path/filepath"
 	"runtime"

@@ -37,6 +37,15 @@ type Bridge struct {
 	epoch string
 	// now stamps entries; nil uses the clock.
 	now func() time.Time
+	// bindings is the binding and digest of each file last hashed for a
+	// lend; runs are the hashes in progress, guarded by runsMu.
+	bindings *bindingRecord
+	runsMu   sync.Mutex
+	runs     map[string]*hashRun
+	// unproved are files a hash alongside a lend found holding other bytes,
+	// by path, with the digest they were listed under; guarded by runsMu.
+	// They are not lent until their source names them by a new digest.
+	unproved map[string]string
 }
 
 // New composes a bridge over one source, one ledger and the engines this
@@ -46,7 +55,11 @@ func New(src Source, ledger *Ledger, linker Linker, engines ...Engine) *Bridge {
 	if err != nil {
 		epoch = ""
 	}
-	return &Bridge{source: src, ledger: ledger, engines: engines, linker: linker, epoch: epoch}
+	dir := ""
+	if ledger != nil && ledger.path != "" {
+		dir = filepath.Join(filepath.Dir(ledger.path), "bindings")
+	}
+	return &Bridge{source: src, ledger: ledger, engines: engines, linker: linker, epoch: epoch, bindings: newBindingRecord(dir)}
 }
 
 // Engines is every engine name this provider supports, in declaration order.
@@ -112,10 +125,14 @@ func linkName(o Object) string {
 
 // Lend places store's object in engine's own directory by link. It never
 // moves, renames or deletes the original. ctx, the lend call's context,
-// bounds telling the engine (Engine.Accept).
+// bounds telling the engine (Engine.Accept) and hashing the file.
+//
+// An object its source names by a digest is held with read sharing only
+// while the lend is made and proved as prove describes: a file a recorded
+// hash agrees with answers at once, and only one no record agrees with is
+// hashed first. A file that holds other bytes answers unknown_object, and
+// its source hashes it again.
 func (b *Bridge) Lend(ctx context.Context, store, id, engineName string, copy bool) wire.LendResult {
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	switch {
 	case store == "" || id == "" || engineName == "":
 		return refuseLend(wire.LendOutcomeInvalid, "store, object and engine are each required")
@@ -127,6 +144,17 @@ func (b *Bridge) Lend(ctx context.Context, store, id, engineName string, copy bo
 		return refuseLend(wire.LendOutcomeUnsupportedEngine,
 			fmt.Sprintf("%s is not an engine this provider lends to; it lends to %s", engineName, strings.Join(b.Engines(), ", ")))
 	}
+	proved, refused := b.prove(ctx, store, id)
+	if refused != nil {
+		return *refused
+	}
+	defer proved.close()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.lend(ctx, store, id, engineName, engine, copy, proved)
+}
+
+func (b *Bridge) lend(ctx context.Context, store, id, engineName string, engine Engine, copy bool, proved *proof) wire.LendResult {
 	// A lend is a link, and a link names a whole file (MODELBRIDGE-L3,
 	// MODELBRIDGE-L19).
 	object, err := b.source.Resolve(store, id, FileOnly)
@@ -140,6 +168,12 @@ func (b *Bridge) Lend(ctx context.Context, store, id, engineName string, copy bo
 	}
 	if err != nil {
 		return refuseLend(wire.LendOutcomeUnknownObject, fmt.Sprintf("no object %s in store %s", id, store))
+	}
+	if proved != nil && (proved.path != object.Path || proved.changed()) {
+		return refuseLend(wire.LendOutcomeUnavailable, fmt.Sprintf("the file store %s holds for %s changed after it was hashed", store, id))
+	}
+	if proved != nil && b.stillUnproved(object.Path, "", false) {
+		return refuseLend(wire.LendOutcomeUnknownObject, fmt.Sprintf("no object %s in store %s holds the bytes it was listed with; it is hashed again", id, store))
 	}
 	if entry, lent := b.ledger.InForce(engineName, object.Store, lentAs(object)); lent {
 		ownership, owned := b.ledger.ownedFile(entry.ID)
@@ -193,7 +227,21 @@ func (b *Bridge) Lend(ctx context.Context, store, id, engineName string, copy bo
 	if err != nil {
 		return cleanupRefusal("the engine's directory identity could not be read", err, b.abortAndPrune(entry.ID))
 	}
-	kind, err := b.linker.Place(object.Path, stage, copy)
+	var from *os.File
+	if proved != nil {
+		from = proved.file
+	}
+	kind, sum, err := b.linker.place(object.Path, stage, copy, from)
+	if err == nil && proved != nil && kind == wire.LinkCopy && sum != proved.digest {
+		// The copy read other bytes than the proof: the staged copy goes.
+		if removeErr := os.Remove(stage); removeErr != nil {
+			return refuseLend(wire.LendOutcomeUnavailable, "an unfinished staged file needs reconciliation")
+		}
+		if cleanupErr := b.abortAndPrune(entry.ID); cleanupErr != nil {
+			return cleanupRefusal("the failed copy needs reconciliation", errors.New("modelbridge: the copy read other bytes"), cleanupErr)
+		}
+		return refuseLend(wire.LendOutcomeUnknownObject, fmt.Sprintf("no object %s in store %s holds the bytes it was listed with", id, store))
+	}
 	if err != nil {
 		if _, statErr := os.Lstat(stage); statErr == nil {
 			return refuseLend(wire.LendOutcomeUnavailable, "an unfinished staged file needs reconciliation")

@@ -161,7 +161,23 @@ outcome MODELBRIDGE-L2 already carries for an engine a file cannot be placed
 with. ComfyUI is never pointed at a lend through `extra_model_paths.yaml`:
 that file is ComfyUI's own, read once at its own startup, so a root named
 there would need a restart, and writing it would be editing a file ComfyUI
-owns.
+owns. The folder names above come from the layout document the engine's
+package ships (MODELBRIDGE-L22).
+
+**[MODELBRIDGE-L22] The folder layout document.** An engine that keeps one
+folder per kind is described by one layout document: a JSON file of at most
+64 KiB holding `engine`, the host name a lend names; `store`, the local
+store whose root is the engine's models folder; and `folders`, which maps
+each kind to one plain folder name below that root. The documents sit in the
+`layouts` folder beside `modelbridged`, inside the root of the package that
+ships the program, and `--layouts` names another folder. The package that
+connects the engine places its layout there with the program, so the
+layouts carry that package's standing. The service reads each `*.json` file
+of the folder at start, in name order. A file that does not read, names no
+engine, store or folders, names a folder that is not one plain name, or
+repeats an engine an earlier file declared, is left out with one log line.
+A layout grants nothing: a lend still needs `abstraction.storage/lend` on
+`server:<name>` (MODELBRIDGE-L12).
 
 ## The ledger
 

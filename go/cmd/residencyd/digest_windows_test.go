@@ -26,10 +26,11 @@ import (
 // Architect ruling 2026-12-06, 1: a folder model's digest is the one
 // inventoryd's on-demand hash recorded, and residencyd proves it at fill. A
 // file rewritten after its digest was recorded, with its size and held-file
-// stamp kept, refuses the Borrow and lends nothing. Its digest leaves the
-// record, so the next listing hashes the file again and the next Borrow finds
-// no published digest. The file is marked damaged in OA's model catalogue,
-// as a file read by its path, for the runtime to tell the person.
+// stamp kept, refuses the Borrow and lends nothing. The file is reported to
+// the inventory's owner, which hashes it again and decides its record; until
+// then every Borrow proves the file and is refused. The file is marked
+// damaged in OA's model catalogue, as a file read by its path, for the
+// runtime to tell the person.
 func TestResidencydNeverLendsAFileRewrittenAfterItsDigestWasRecorded(t *testing.T) {
 	if err := identity.CanEver(listen.Program); err != nil {
 		t.Skip("Program proof unavailable")
@@ -98,14 +99,11 @@ func TestResidencydNeverLendsAFileRewrittenAfterItsDigestWasRecorded(t *testing.
 		!e.Representations[0].Damaged || !strings.EqualFold(e.Representations[0].Path, weights) {
 		t.Fatalf("the disproved file's catalogue entry: %+v, %v", e, ok)
 	}
-	if _, ok := source.NewDigestReader(record).Recorded(weights, info.Size(), info.ModTime()); ok {
-		t.Fatal("the disproved digest stayed recorded")
-	}
 	got, err = f.client.Borrow(model, "chat engine", []loan.Delivery{loan.DeliveryMapping}, nil, "")
 	if err != nil || got.Outcome == loan.BorrowOutcomeLent || got.Loan != nil {
-		t.Fatalf("Borrow after the digest was dropped = %+v, %v", got, err)
+		t.Fatalf("a second Borrow of the rewritten file = %+v, %v", got, err)
 	}
-	if out := f.stop(); strings.Count(out, "failed its proof") != 1 {
+	if out := f.stop(); strings.Count(out, "failed its proof") < 1 {
 		t.Fatalf("residencyd logged %q", out)
 	}
 }

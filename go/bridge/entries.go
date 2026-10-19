@@ -78,3 +78,28 @@ func lentDigests(m content.Manifest, roles []string) []string {
 	}
 	return out
 }
+
+// ManifestsWith is the ids of the manifests a store here publishes one of
+// whose entries in roles has digest and is bound to a file, sorted, without
+// repeats.
+func (l *LocalStores) ManifestsWith(digest string, roles ...string) []string {
+	result := l.take()
+	roots := map[string]string{}
+	for _, s := range result.Page.Stores {
+		roots[s.Name] = s.Locator
+	}
+	var ids []string
+	for _, m := range result.Page.Manifests {
+		if roots[m.Manifest.Store] == "" {
+			continue
+		}
+		for _, e := range m.Manifest.Entries {
+			if e.Locator != "" && e.Digest == digest && slices.Contains(roles, e.Role) {
+				ids = append(ids, m.Manifest.ID)
+				break
+			}
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}

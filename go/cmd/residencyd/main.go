@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/openabstractions/abstraction-identity/listen"
+	res "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"io"
 	"log/slog"
 	"os"
@@ -31,7 +32,6 @@ import (
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
 	"github.com/openabstractions/abstraction-provider-kit/go/providerhost"
 	"github.com/openabstractions/abstraction-provider-kit/go/residency"
-	resource "github.com/openabstractions/abstraction-resource/go/client"
 	"github.com/openabstractions/abstraction-resource/go/gpufault"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
@@ -192,12 +192,12 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	// catalogue is OA's model catalogue, when residencyd was given the
 	// model store; a disproved file is marked damaged in it.
 	var catalogue *modelpack.Catalogue
+	damage := bridge.RuntimeDamageReports(ctx, env, getenv, func(format string, a ...any) { logger.Warn(fmt.Sprintf(format, a...)) })
 	options := residency.Options{Resolver: storesResolver{bridge.NewLocalStores(env)}, Authorize: residency.RequireBorrowRights(authorize, rightsClient),
 		Logf: func(format string, a ...any) { logger.Info(fmt.Sprintf(format, a...)) },
 		Disproved: func(model string, p residency.Part) {
-			if env.Digests.Forget(p.Extent.Path) {
-				logger.Warn("a recorded digest failed its proof; the model is read from its file and the file is hashed again", "model", model, "role", p.Role)
-			}
+			logger.Warn("a recorded digest failed its proof; the model is read from its file and the inventory hashes the file again", "model", model, "role", p.Role)
+			damage(p.Extent.Path, strings.TrimPrefix(p.Digest, "sha256:"))
 			markDamaged(catalogue, logger, model, p)
 		},
 		// A proof behind a load waits for mains power.
@@ -227,10 +227,11 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		if leaseEndpoint == getenv("ABSTRACTION_RESOURCE_ENDPOINT") {
 			leaseServer = providerhost.RuntimeServer(getenv)
 		}
-		leases := resource.NewWithTransport(listen.FrameClient{Endpoint: leaseEndpoint, Server: leaseServer})
+		transport := listen.FrameClient{Endpoint: leaseEndpoint, Server: leaseServer}
+		leases := res.NewLeasesClient(transport)
 		options.Hold = residency.ResourceHolds(leases, 10*time.Second)
 		options.Groups = leases
-		ready = answering(leases)
+		ready = answering(res.NewTableClient(transport))
 	}
 	if memory {
 		options.Memory = holdMemory
@@ -353,7 +354,7 @@ func loadConfigs(paths []string) (source.Config, error) {
 // answering is loan@1's readiness while memory is held: ready once the
 // resource service answers, not_ready with its reason before. A reading is
 // kept for two seconds, the supervisor's probe interval.
-func answering(leases *resource.Client) func() (bool, string) {
+func answering(table *res.TableClient) func() (bool, string) {
 	var mu sync.Mutex
 	var at time.Time
 	var why string
@@ -362,8 +363,11 @@ func answering(leases *resource.Client) func() (bool, string) {
 		defer mu.Unlock()
 		if time.Since(at) >= 2*time.Second {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_, err := leases.ResourcesContext(ctx)
+			reply, err := table.WithContext(ctx).Resources()
 			cancel()
+			if err == nil && reply.Outcome != res.ResourceCallOutcomeOk {
+				err = fmt.Errorf("Resources outcome %s", reply.Outcome)
+			}
 			at, why = time.Now(), ""
 			if err != nil {
 				why = "resource: " + err.Error()
@@ -398,6 +402,12 @@ func (r storesResolver) Parts(_ context.Context, model string) ([]residency.Part
 		parts = append(parts, residency.Part{Role: e.Role, Digest: e.Digest, Length: e.Size, Extent: extent})
 	}
 	return parts, nil
+}
+
+// ManifestsWith names the manifests whose lent entries hold digest, for a
+// loan of one stored object by its digest.
+func (r storesResolver) ManifestsWith(_ context.Context, digest string) ([]string, error) {
+	return r.stores.ManifestsWith(digest, source.LentRoles...), nil
 }
 
 // borrowerPrograms is configured when it names programs, else the engine

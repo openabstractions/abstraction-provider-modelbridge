@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/openabstractions/abstraction-facade/go-core/redact"
-	"github.com/openabstractions/abstraction-storage-over-local-stores/go/adapters/comfyui"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/adapters/lmstudio"
+	"github.com/openabstractions/abstraction-storage-over-local-stores/go/snapshot"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 )
 
@@ -23,11 +26,11 @@ const LendDirectory = "openabstractions-lend"
 
 // Engine is an installed engine a file can be lent to.
 type Engine interface {
-	// Name is the declared host name: lmstudio, lemonade, comfyui.
+	// Name is the declared host name a lend names.
 	Name() string
 	// Root is the directory every lend of o to this engine sits under. LM
-	// Studio and Lemonade answer the same directory for every object;
-	// ComfyUI answers one directory per o's classified kind. A refusal here
+	// Studio and Lemonade answer the same directory for every object; a
+	// FolderLayout answers one directory per o's classified kind. A refusal here
 	// is unsupported_engine.
 	Root(o Object) (string, error)
 	// Accept points the engine at root, for an engine that has to be told,
@@ -120,54 +123,134 @@ func (e Lemonade) Accept(ctx context.Context, root string) error {
 	return nil
 }
 
-// ComfyUIFolders is the folder ComfyUI keeps under its models directory for
-// each kind this provider classifies (MODELBRIDGE-L18). An object of a kind outside
-// this table carries no target folder: the lend is unsupported_engine, the
-// contract's own outcome for an engine a file cannot be placed with, and this
-// provider adds none for it.
-var ComfyUIFolders = map[string]string{
-	"checkpoints":      "checkpoints",
-	"loras":            "loras",
-	"vae":              "vae",
-	"clip":             "clip",
-	"unet":             "unet",
-	"diffusion_models": "diffusion_models",
-	"controlnet":       "controlnet",
-	"embeddings":       "embeddings",
-	"upscale_models":   "upscale_models",
-	"clip_vision":      "clip_vision",
-	"text_encoders":    "text_encoders",
+// FolderLayout is an engine whose models folder keeps one folder per kind,
+// declared as data by the engine's own integration: the store whose root is
+// the models folder, and the folder below it for each kind. A kind outside
+// Folders carries no target folder: the lend is unsupported_engine, the
+// contract's own outcome for an engine a file cannot be placed with. A lend
+// sits in LendDirectory inside the kind's folder, which the engine picks up
+// on its own next listing; this provider edits no file of the engine's.
+type FolderLayout struct {
+	// Engine is the declared host name a lend names.
+	Engine string `json:"engine"`
+	// Store is the name of the local store whose root is the engine's models
+	// folder. Its own objects, and those of its numbered copies
+	// ("<store>#2" and onward), carry their kind as the leading folder of
+	// their names.
+	Store string `json:"store"`
+	// Folders maps each kind to its folder below the models folder.
+	Folders map[string]string `json:"folders"`
+	// Env is the machine the store is discovered on.
+	Env source.Env `json:"-"`
+	// Adapters discover the store; nil reads every adapter.
+	Adapters []source.Adapter `json:"-"`
+	// Located answers the models folder of a store that no adapter of this
+	// provider discovers: a store the engine's own package serves to the
+	// runtime's inventory. Nil looks nowhere else.
+	Located func(store string) (locator string, present bool, err error) `json:"-"`
 }
 
-// ComfyUI lends into one folder per classified kind under its own models
-// directory, and never into extra_model_paths.yaml. That file is ComfyUI's
-// own, read once at its own startup: naming a new root there would need a
-// restart to take effect, and writing it would be editing a file ComfyUI
-// owns. A subdirectory placed inside a folder ComfyUI already scans is picked
-// up on ComfyUI's own next listing, the same shape LM Studio's lend already
-// uses (research/model-bridge/DECISION.md, dated section 2026-09-22).
-type ComfyUI struct{ Env source.Env }
+func (e FolderLayout) Name() string { return e.Engine }
 
-func (ComfyUI) Name() string { return "comfyui" }
-
-func (e ComfyUI) Root(o Object) (string, error) {
+func (e FolderLayout) Root(o Object) (string, error) {
 	if o.Kind == "" {
-		return "", fmt.Errorf("%s carries no classified ComfyUI kind; this provider will not guess one", o.File)
+		return "", fmt.Errorf("%s carries no classified kind for %s; this provider will not guess one", o.File, e.Engine)
 	}
-	folder, known := ComfyUIFolders[o.Kind]
-	if !known {
-		return "", fmt.Errorf("ComfyUI keeps no folder for kind %q", o.Kind)
+	folder, known := e.Folders[o.Kind]
+	if !known || !familyComponent(folder) {
+		return "", fmt.Errorf("%s keeps no folder for kind %q", e.Engine, o.Kind)
 	}
-	d := comfyui.Adapter{}.Discover(e.Env)
-	for _, s := range d.Stores {
-		if s.Name == "comfyui" {
+	adapters := e.Adapters
+	if adapters == nil {
+		adapters = snapshot.Adapters()
+	}
+	for _, a := range adapters {
+		for _, s := range a.Discover(e.Env).Stores {
+			if s.Name != e.Store {
+				continue
+			}
 			if !s.Present {
-				return "", fmt.Errorf("ComfyUI's models folder %s does not exist", s.Locator)
+				return "", fmt.Errorf("%s's models folder %s does not exist", e.Engine, s.Locator)
 			}
 			return filepath.Join(s.Locator, folder, LendDirectory), nil
 		}
 	}
-	return "", errors.New("ComfyUI has no models folder on this machine")
+	if e.Located != nil {
+		locator, present, err := e.Located(e.Store)
+		switch {
+		case err != nil:
+			return "", fmt.Errorf("%s's models folder could not be read from the inventory: %w", e.Engine, err)
+		case locator != "" && !present:
+			return "", fmt.Errorf("%s's models folder %s does not exist", e.Engine, locator)
+		case locator != "":
+			return filepath.Join(locator, folder, LendDirectory), nil
+		}
+	}
+	return "", fmt.Errorf("%s has no models folder on this machine", e.Engine)
 }
 
-func (ComfyUI) Accept(context.Context, string) error { return nil }
+func (FolderLayout) Accept(context.Context, string) error { return nil }
+
+// folderLayoutLimit bounds one layout file.
+const folderLayoutLimit = 65536
+
+// ReadFolderLayouts reads every *.json file in dir as one FolderLayout, in
+// name order, each for env. A missing dir holds none. A file that cannot be
+// read, or declares no engine, no store or a folder that is not one plain
+// name, is left out with one line to warn.
+func ReadFolderLayouts(dir string, env source.Env, warn func(format string, a ...any)) []FolderLayout {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			warn("modelbridge: the layouts folder %s could not be read: %v", dir, err)
+		}
+		return nil
+	}
+	var out []FolderLayout
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		layout, err := readFolderLayout(path)
+		if err != nil {
+			warn("modelbridge: the layout %s is left out: %v", path, err)
+			continue
+		}
+		if slices.ContainsFunc(out, func(l FolderLayout) bool { return l.Engine == layout.Engine }) {
+			warn("modelbridge: the layout %s is left out: engine %s is declared earlier", path, layout.Engine)
+			continue
+		}
+		layout.Env = env
+		out = append(out, layout)
+	}
+	return out
+}
+
+func readFolderLayout(path string) (FolderLayout, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return FolderLayout{}, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, folderLayoutLimit+1))
+	if err != nil {
+		return FolderLayout{}, err
+	}
+	if len(raw) > folderLayoutLimit {
+		return FolderLayout{}, errors.New("the file exceeds 64 KiB")
+	}
+	var layout FolderLayout
+	if err := json.Unmarshal(raw, &layout); err != nil {
+		return FolderLayout{}, err
+	}
+	if !familyComponent(layout.Engine) || layout.Store == "" || len(layout.Folders) == 0 {
+		return FolderLayout{}, errors.New("it declares no engine, store or folders")
+	}
+	for kind, folder := range layout.Folders {
+		if kind == "" || !familyComponent(folder) {
+			return FolderLayout{}, fmt.Errorf("kind %q has no plain folder name", kind)
+		}
+	}
+	return layout, nil
+}

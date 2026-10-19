@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"unicode"
 
@@ -45,10 +46,9 @@ type Object struct {
 	// File is the base name of the file.
 	File string
 	Size int64
-	// Kind is the ComfyUI folder-name classification (MODELBRIDGE-L18): the leading
-	// path segment of the object's own name inside a native ComfyUI store,
-	// where ComfyUI itself filed it under checkpoints, loras, vae and the
-	// rest. Empty where no store classifies the object this way; a lend to
+	// Kind is the folder-name classification KindOf reads: the leading
+	// path segment of the object's own name inside a kind store, where its
+	// program filed it under checkpoints, loras, vae and the rest. Empty where no store classifies the object this way; a lend to
 	// an engine that keeps one folder per kind then refuses rather than
 	// guessing one.
 	Kind string
@@ -77,6 +77,14 @@ type Source interface {
 type LocalStores struct {
 	Env      source.Env
 	Adapters []source.Adapter
+	// Damage, when set, reports a file whose bytes did not hash to the
+	// digest it was listed with to the inventory's owner
+	// (source.DamageReports); nil reports nothing.
+	Damage func(path, digest string)
+	// Served answers the whole page of a store no adapter here discovers:
+	// a store another program serves to the runtime's inventory, such as an
+	// engine package's own models folders. Nil looks nowhere else.
+	Served func(store string) (content.SourcePage, error)
 }
 
 // NewLocalStores reads env with every adapter in report order. It reads
@@ -102,7 +110,7 @@ func (l *LocalStores) Stores() []string {
 }
 
 func (l *LocalStores) Root(store string) string {
-	for _, s := range l.take().Page.Stores {
+	for _, s := range l.page(store).Stores {
 		if s.Name == store {
 			return s.Locator
 		}
@@ -110,14 +118,33 @@ func (l *LocalStores) Root(store string) string {
 	return ""
 }
 
+// page is the local observation when an adapter here discovers store, and
+// otherwise the page Served answers for it.
+func (l *LocalStores) page(store string) content.SourcePage {
+	page := l.take().Page
+	for _, s := range page.Stores {
+		if s.Name == store {
+			return page
+		}
+	}
+	if l.Served == nil {
+		return page
+	}
+	served, err := l.Served(store)
+	if err != nil {
+		return page
+	}
+	return served
+}
+
 // Resolve matches id against the manifest id, each name the store gives the
 // manifest, and each entry's locator. A shared manifest name tries each child
 // until one binds. An explicit id or locator keeps its own result. The first
 // weights entry of a manifest is its object; a stray object matches by locator.
 func (l *LocalStores) Resolve(store, id string, accept Accepts) (Object, error) {
-	result := l.take()
+	page := l.page(store)
 	root := ""
-	for _, s := range result.Page.Stores {
+	for _, s := range page.Stores {
 		if s.Name == store {
 			root = s.Locator
 		}
@@ -127,11 +154,19 @@ func (l *LocalStores) Resolve(store, id string, accept Accepts) (Object, error) 
 	}
 	var unbound Object
 	var unboundErr error
-	for _, m := range result.Page.Manifests {
+	for _, m := range page.Manifests {
 		if m.Manifest.Store != store || !manifestNamed(m.Manifest, id) {
 			continue
 		}
 		entry, ok := weights(m.Manifest)
+		// An id that is one entry's own locator names that entry: a part of
+		// a set resolves to its own file, whatever the set's weights are.
+		if part, named := entryAt(m.Manifest, id); named {
+			if part.Locator != entry.Locator {
+				return object(store, "", part.Locator, root, "", "", part.Size, accept)
+			}
+			entry, ok = part, true
+		}
 		if !ok {
 			continue
 		}
@@ -165,7 +200,7 @@ func (l *LocalStores) Resolve(store, id string, accept Accepts) (Object, error) 
 	if unboundErr != nil {
 		return unbound, unboundErr
 	}
-	for _, o := range result.Page.Objects {
+	for _, o := range page.Objects {
 		if o.Store == store && o.Object.Locator == id && !o.Object.Partial {
 			return object(store, "", o.Object.Locator, root, "", "", o.Object.Size, accept)
 		}
@@ -278,24 +313,40 @@ func familyComponent(name string) bool {
 		strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
-// comfyuiStore reports whether store is a native ComfyUI installation's own
-// models tree, named the way comfyui.go names one: "comfyui", or "comfyui#2"
-// and onward for a second installation. A comfyui-extra claim, which points
-// at another program's own folder layout (an A1111 tree, say), is not: its
-// relative names carry that program's own layout, not ComfyUI's kind
-// folders, so KindOf names no kind for one.
-func comfyuiStore(store string) bool {
-	return store == "comfyui" || strings.HasPrefix(store, "comfyui#")
+// kindStores are the stores whose objects carry their kind as the leading
+// folder of their names: the stores the declared folder layouts name.
+var kindStores atomic.Pointer[[]string]
+
+// ClassifyKindsIn sets the stores whose objects carry their kind, replacing
+// any earlier set.
+func ClassifyKindsIn(stores ...string) {
+	set := slices.Clone(stores)
+	kindStores.Store(&set)
 }
 
-// KindOf is the ComfyUI folder-kind an object carries (MODELBRIDGE-L18): the leading
-// path segment of its own name inside a native ComfyUI store, lowercased,
-// where that segment is what ComfyUI itself filed the object under —
-// checkpoints/sd15.safetensors lends under "checkpoints". Every other store
-// publishes no such classification today, so KindOf names none for it rather
-// than guessing one from a file's own name.
+// kindStore reports whether store is one of the kind stores, or a numbered
+// copy of one ("<store>#2" and onward). A claim that points at another
+// program's own folder layout under a different store name is not.
+func kindStore(store string) bool {
+	set := kindStores.Load()
+	if set == nil {
+		return false
+	}
+	for _, s := range *set {
+		if store == s || strings.HasPrefix(store, s+"#") {
+			return true
+		}
+	}
+	return false
+}
+
+// KindOf is the folder kind an object carries: the leading path segment of
+// its own name inside a kind store, lowercased, where that segment is the
+// folder its program filed it under; checkpoints/sd15.safetensors lends
+// under "checkpoints". Every other store names none rather than guessing
+// one from a file's own name.
 func KindOf(store, locator string) string {
-	if !comfyuiStore(store) {
+	if !kindStore(store) {
 		return ""
 	}
 	rel := strings.TrimPrefix(filepath.ToSlash(locator), "/")
@@ -326,6 +377,16 @@ func manifestNamed(m content.Manifest, id string) bool {
 		}
 	}
 	return false
+}
+
+// entryAt is the manifest's entry whose locator is id.
+func entryAt(m content.Manifest, id string) (content.Entry, bool) {
+	for _, e := range m.Entries {
+		if e.Locator != "" && e.Locator == id {
+			return e, true
+		}
+	}
+	return content.Entry{}, false
 }
 
 // weights is the manifest's weights entry, the file a lend links.
