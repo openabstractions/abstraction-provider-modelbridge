@@ -12,15 +12,12 @@ by `unlend`, with no second copy.
 
 abstraction-provider-modelbridge is the model bridge: it **lends** a model
 file one store on this machine already holds to an engine installed here,
-so that engine serves it, without that engine's own management layer ever
-knowing the file came from somewhere else. A lend is a link — a symbolic
-one, a hard one where the operating system refuses the process a symbolic
-link and both sit on one volume, and a copy only when the caller asks for
-one — never a move, a rename or a deletion of the original. Every lend is
-recorded in a **ledger**, this
-provider's own record of which links it placed and which are still in
-force; the ledger, not the engine's own list, is what says whether a lend
-is currently in force. It serves
+so that engine serves it through its own management layer. A lend is a
+symbolic link, a hard link where the operating system refuses the process a
+symbolic link and both sit on one volume, or a copy when the caller asks for
+one; the original is never moved, renamed or deleted. Every lend is recorded
+in a **ledger**, this provider's own record of which links it placed; the
+ledger says whether a lend is in force. It serves
 [`abstraction.storage/lend@1`](https://github.com/openabstractions/abstraction-storage/blob/main/lend.thrift) to the runtime, which decides
 each application's right and forwards; applications never reach it directly.
 
@@ -38,11 +35,7 @@ modelbridged help
 
 `--endpoint` short names use `[a-z0-9-]+` and resolve through the current
 account's bootstrap namespace. Absolute endpoint paths and full Windows named
-pipes are passed verbatim, including runtime-assigned provider paths. Dots,
-underscores, uppercase letters and spaces formerly passed through the CLI's
-unrestricted short-name interpolation; they now require an explicit path.
-This CLI shortcut restriction does not change registered provider-name grammar.
-
+pipes are passed verbatim.
 
 `serve` answers `Lend`, `Unlend` and `Lends` on the named local endpoint
 until interrupted. It accepts only the installed runtime executable beside
@@ -166,9 +159,8 @@ openabstractions provider add modelbridge --program /abs/path/modelbridged \
 ```
 
 The declaration writes no rule. Lending is permitted once, by the person, at
-first use: `abstraction.storage/lend` on resource `server:<name>` (the wire
-still carries `engine:<name>` until rights' own dual reader ships,
-`CONTRACT.md`'s "Reading this page"). A
+first use: `abstraction.storage/lend` on the engine's resource
+([CONTRACT.md](CONTRACT.md) "Reading this page" names the wire string). A
 program's first lend is refused `not_permitted` and puts the question where
 the person answers it. Applications never reach this service directly:
 their calls travel through the runtime, which binds the caller from the
@@ -180,25 +172,18 @@ connection's program proof, decides the rule, and forwards.
 this provider and the real `inventoryd`, declares both to an isolated
 runtime, reads the smallest GGUF the composed inventory lists outside LM
 Studio's own store, and lends it to the LM Studio running on the machine.
-On 2026-09-22 it lent a 45,949,216-byte file from the `jan` store by hard
-link in 6.3 seconds end to end: the first lend refused `not_permitted`, the
-lend after the rule placed one hard link, LM Studio listed it as
-`text-embedding-sentence-transformer-mini` inside the 30-second window, and
-`unlend` removed the link and its directories. The engine kept naming the
-model in its own list immediately afterwards, which is CONTRACT.md
-MODELBRIDGE-L8. Recorded in [HISTORY.md](HISTORY.md).
+The first lend is refused `not_permitted`, the lend after the rule places one
+link, LM Studio lists the model inside a 30-second window, and `unlend`
+removes the link and its directories. The engine may keep naming the model in
+its own list immediately afterwards (MODELBRIDGE-L8). [HISTORY.md](HISTORY.md)
+records the measured runs.
 
 ## Why it is its own provider
 
-`abstraction-storage-over-local-stores` reads the stores. Its `README.md`
-and its `inventoryd help` both promise the same thing in the same words: it
-"writes, moves or deletes nothing in any store it reads." Lending writes
-into another application's directory, which is the opposite promise. It is a
-different provider with a different trust and lifecycle. The bridge reads
-the stores through that layer's own adapters
-rather than scanning the machine a second time: `bridge.LocalStores`
-composes `snapshot.Take`, and everything it learns about a store comes from
-there.
+`abstraction-storage-over-local-stores` reads the stores and writes nothing in
+them. Lending writes into another application's directory, a different trust
+and lifecycle. The bridge reads the stores through that layer's adapters:
+`bridge.LocalStores` composes `snapshot.Take`.
 
 ## The engines
 
@@ -243,37 +228,22 @@ startup.
 
 ## Limits
 
-- **The Lemonade path is untested against a real Lemonade.** It is
-  exercised against a fixture server in this module's own tests; a real
-  Lemonade with a model store was not installed on the machine this was
-  measured on.
+- **The Lemonade path is tested against a fixture server only.**
 - **`Lend` names no engine process: it neither starts nor stops one.**
-  Spawning an engine for a file no installed engine can serve is
-  DECISION.md rule 4's third step and belongs to a later slice.
 - **A diffusion checkpoint's kind is classified only inside a native
-  ComfyUI store.** Classifying one discovered in another store belongs
-  with the `image@1` service work, not yet built.
-- **`Lend` carries no `family` field this release.** MODEL-C2 already
-  closes the descriptor keys the ledger could record; the field is not yet
-  built (CONTRACT.md "Not built").
+  ComfyUI store.**
+- **`Lend` carries no `family` field** (CONTRACT.md "Not built").
 - Nothing here bundles an engine or a model.
 
 ## Status
 
 Provider module published with OpenAbstractions 0.8.0. The
-[Go source release](https://github.com/openabstractions/abstraction-provider-modelbridge/releases/tag/go/v0.1.0)
-is tagged `go/v0.1.0`. This repository has no standalone release assets. The
+[Go source release](https://github.com/openabstractions/abstraction-provider-modelbridge/releases/tag/go/v0.8.0)
+is tagged `go/v0.8.0`. This repository has no standalone release assets. The
 [installation guide](https://openabstractions.org/adopt.html) describes the
-available release packages; the source instructions above describe this provider.
+available release packages.
 
 ## Licence
 
 Apache-2.0. See [LICENSE](LICENSE), published beside this file at the
 repository root.
-
-## Design records
-
-- `research/model-bridge/DECISION.md` section 4 — the decision that lending
-  is a different provider from the storage inventory's read-only adapters.
-- [HISTORY.md](HISTORY.md) — measurements, superseded ids and the reviews
-  applied to this release.

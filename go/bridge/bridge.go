@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -110,8 +111,9 @@ func linkName(o Object) string {
 }
 
 // Lend places store's object in engine's own directory by link. It never
-// moves, renames or deletes the original.
-func (b *Bridge) Lend(store, id, engineName string, copy bool) wire.LendResult {
+// moves, renames or deletes the original. ctx, the lend call's context,
+// bounds telling the engine (Engine.Accept).
+func (b *Bridge) Lend(ctx context.Context, store, id, engineName string, copy bool) wire.LendResult {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
@@ -158,7 +160,7 @@ func (b *Bridge) Lend(store, id, engineName string, copy bool) wire.LendResult {
 	if err != nil {
 		return refuseLend(wire.LendOutcomeUnknownObject, fmt.Sprintf("the file store %s holds for %s is not readable", store, id))
 	}
-	if err := engine.Accept(root); err != nil {
+	if err := engine.Accept(ctx, root); err != nil {
 		return refuseLend(wire.LendOutcomeUnsupportedEngine, err.Error())
 	}
 	directory := filepath.Join(root, object.Family)

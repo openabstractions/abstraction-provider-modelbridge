@@ -57,8 +57,12 @@ type ObjectBinding struct {
 	Handle uintptr
 	// Digest is a memory binding's "sha256:" digest its bytes were proved
 	// against, and ChunkDigests the hex SHA-256 of each 16 MiB span.
+	// Proven says every span was hashed against them: at the fill, or by
+	// the proof that runs after the loan of a section filled from an
+	// admitted package (inference CONTRACT.md INF-MS10).
 	Digest       string
 	ChunkDigests []string
+	Proven       bool
 	// From is the binding a memory binding was filled from.
 	From *ObjectBinding
 }
@@ -96,6 +100,9 @@ var (
 	// ErrPickle: the object is a PyTorch pickle, which OA never loads; no
 	// caller receives a binding to one (MODELBRIDGE-L20).
 	ErrPickle = errors.New("pickle")
+	// ErrAmbiguousObject: two stores publish one manifest id with different
+	// digests, and no store is bound for it.
+	ErrAmbiguousObject = errors.New("ambiguous object")
 )
 
 // choose picks the first kind the caller accepts in the order region, file,

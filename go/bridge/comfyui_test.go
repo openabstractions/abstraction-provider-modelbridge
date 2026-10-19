@@ -1,6 +1,7 @@
 package bridge_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -110,7 +111,7 @@ func TestLendAndUnlendAgainstAComfyUIShapedTree(t *testing.T) {
 	src, eng, ledgerPath, install := comfyuiMachine(t)
 	b := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
 
-	lent := b.Lend("comfyui", "sd15", "comfyui", false)
+	lent := b.Lend(context.Background(), "comfyui", "sd15", "comfyui", false)
 	if lent.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("lend %s: %s", lent.Outcome, lent.Detail)
 	}
@@ -151,7 +152,7 @@ func TestLendToComfyUIRefusesAnObjectWithNoClassifiedKind(t *testing.T) {
 	eng := bridge.ComfyUI{Env: comfyuiEnv(install)}
 	b := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
 
-	result := b.Lend("huggingface", "manifest-1", "comfyui", false)
+	result := b.Lend(context.Background(), "huggingface", "manifest-1", "comfyui", false)
 	if result.Outcome != wire.LendOutcomeUnsupportedEngine {
 		t.Fatalf("lend %s: %s", result.Outcome, result.Detail)
 	}
@@ -183,7 +184,7 @@ func TestLendRefusesAKindComfyUIHasNoFolderFor(t *testing.T) {
 	eng := bridge.ComfyUI{Env: comfyuiEnv(install)}
 	b := bridge.New(st, open(t, filepath.Join(base, "state", "lends.json")), bridge.OSLinker(), eng)
 
-	result := b.Lend("comfyui", "style", "comfyui", false)
+	result := b.Lend(context.Background(), "comfyui", "style", "comfyui", false)
 	if result.Outcome != wire.LendOutcomeUnsupportedEngine {
 		t.Fatalf("lend %s: %s", result.Outcome, result.Detail)
 	}

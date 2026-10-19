@@ -3,6 +3,7 @@ package bridge_test
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -57,7 +58,7 @@ func TestASnapshotManifestWithNoWeightsIsNotBound(t *testing.T) {
 				t.Fatalf("%s resolved: %+v %v", id, object.Binding, err)
 			}
 		}
-		if got := b.Lend("huggingface", id, "lmstudio", false); got.Outcome == wire.LendOutcomeLent {
+		if got := b.Lend(context.Background(), "huggingface", id, "lmstudio", false); got.Outcome == wire.LendOutcomeLent {
 			t.Fatalf("%s was lent: %+v", id, got)
 		}
 	}

@@ -1,6 +1,7 @@
 package bridge_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,7 +56,7 @@ func TestLocalStoresUsesDescriptorFamilyForGenericLend(t *testing.T) {
 		t.Fatalf("resolved descriptor family: %+v, %v", object, ok)
 	}
 	b := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
-	got := b.Lend("jan", "manifest-1", "lmstudio", false)
+	got := b.Lend(context.Background(), "jan", "manifest-1", "lmstudio", false)
 	if got.Outcome != wire.LendOutcomeLent || got.Lend == nil {
 		t.Fatalf("lend: %+v", got)
 	}

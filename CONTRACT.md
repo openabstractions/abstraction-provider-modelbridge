@@ -7,8 +7,7 @@ writes exactly one link and the directories above it, it records what it
 wrote, and `Unlend` removes that and nothing else. This file states the
 obligations a provider meets; [README.md](README.md) holds the walkthrough.
 `research/model-bridge/DECISION.md` rules 2, 3 and 5 in the parent project
-carry the design; what was measured on a real machine moved to
-[HISTORY.md](HISTORY.md).
+carry the design, and [HISTORY.md](HISTORY.md) the measurements.
 
 Binds: [lend.thrift](https://github.com/openabstractions/abstraction-storage/blob/main/lend.thrift)
 
@@ -16,10 +15,7 @@ Binds: [lend.thrift](https://github.com/openabstractions/abstraction-storage/blo
 
 The conventions every OA contract carries are stated once in [CONVENTIONS.md](https://github.com/openabstractions/abstractions/blob/main/idl/CONVENTIONS.md); a rule here that applies one cites its `CONV-` id.
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this
-document are to be interpreted as described in BCP 14 [RFC2119] [RFC8174]
-when, and only when, they appear in all capitals, as shown here.
+Key words follow idl/CONVENTIONS.md.
 
 The rule ids below, such as `MODELBRIDGE-L1`, are what tests and refusals
 cite. A retired id is never reused; [HISTORY.md](HISTORY.md) keeps it with
@@ -57,8 +53,10 @@ stored stream's offset in the container file, stored size and CRC-32),
 `memory` and `device`. No source answers `memory`: the inference provider
 kit's fill produces it from a `file`, `region` or `compressed` binding
 (inference CONTRACT.md INF-MS1..INF-MS6), with the section's handle in the
-provider host, its length, digest and chunk digests, and the binding it was
-filled from. Nothing produces `device` yet. Each
+provider host, its length, digest and chunk digests, whether every chunk
+was hashed against them (`Proven`: at the fill, or by the proof after the
+loan of a section filled from an admitted package, inference CONTRACT.md
+INF-MS10), and the binding it was filled from. Nothing produces `device` yet. Each
 caller MUST declare the kinds its engine reads, and a region's alignment;
 the source MUST answer only a declared kind, choosing in the order
 `region`, `file`, `memory`, and MUST refuse an object no declared kind

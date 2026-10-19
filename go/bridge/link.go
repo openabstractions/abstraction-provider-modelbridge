@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,27 @@ import (
 // operating system refusing this process the symbolic-link privilege, an
 // engine refusing to follow one, and a hard link across volumes.
 var ErrLinkRefused = errors.New("modelbridge: neither a symbolic nor a hard link can be placed")
+
+// LinkRefusedError is ErrLinkRefused with what each kind of link met: the
+// operating system's refusal, or nil for a kind not tried (symbolic links
+// the engine does not follow, a hard link across volumes).
+type LinkRefusedError struct {
+	Symbolic, Hard error
+}
+
+func (e *LinkRefusedError) Error() string {
+	return fmt.Sprintf("%v (symbolic: %v; hard: %v)", ErrLinkRefused, e.Symbolic, e.Hard)
+}
+
+func (e *LinkRefusedError) Unwrap() []error {
+	errs := []error{ErrLinkRefused}
+	for _, err := range []error{e.Symbolic, e.Hard} {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
 
 // Linker places one link. The default is the operating system; a test
 // substitutes each half to reach the cases a machine will not produce on
@@ -34,18 +56,26 @@ func OSLinker() Linker {
 	return Linker{Symlink: os.Symlink, Hardlink: os.Link, SameVolume: SameVolume}
 }
 
-// Place puts source at link. It returns the kind it managed. A copy is made
-// only when copy is true and no link can be placed; otherwise the refusal is
-// ErrLinkRefused.
+// Place puts source at link. It returns the kind it managed. Only the
+// operating system declining a kind of link (symlinkRefused,
+// hardlinkRefused) moves on to the next kind; any other failure is the
+// answer. A copy is made only when copy is true and no link can be placed;
+// otherwise the refusal is a LinkRefusedError, which is ErrLinkRefused.
 func (l Linker) Place(source, link string, copy bool) (wire.Link, error) {
+	refused := &LinkRefusedError{}
 	if !l.SymlinksRefused && l.Symlink != nil {
-		if err := l.Symlink(source, link); err == nil {
+		err := l.Symlink(source, link)
+		if err == nil {
 			return wire.LinkSymbolic, nil
 		}
 		// A link that already exists is the caller's mistake, not a refusal.
-		if _, err := os.Lstat(link); err == nil {
+		if _, statErr := os.Lstat(link); statErr == nil {
 			return 0, os.ErrExist
 		}
+		if !symlinkRefused(err) {
+			return 0, fmt.Errorf("modelbridge: symbolic link: %w", err)
+		}
+		refused.Symbolic = err
 	}
 	same, err := true, error(nil)
 	if l.SameVolume != nil {
@@ -55,15 +85,20 @@ func (l Linker) Place(source, link string, copy bool) (wire.Link, error) {
 		}
 	}
 	if same && l.Hardlink != nil {
-		if err := l.Hardlink(source, link); err == nil {
+		err := l.Hardlink(source, link)
+		if err == nil {
 			return wire.LinkHard, nil
 		}
-		if _, err := os.Lstat(link); err == nil {
+		if _, statErr := os.Lstat(link); statErr == nil {
 			return 0, os.ErrExist
 		}
+		if !hardlinkRefused(err) && !errors.Is(err, ErrLinkRefused) {
+			return 0, fmt.Errorf("modelbridge: hard link: %w", err)
+		}
+		refused.Hard = err
 	}
 	if !copy {
-		return 0, ErrLinkRefused
+		return 0, refused
 	}
 	if err := copyFile(source, link); err != nil {
 		return 0, err

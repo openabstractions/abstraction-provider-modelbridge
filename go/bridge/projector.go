@@ -5,15 +5,12 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstraction-storage-over-local-stores/go/adapters/huggingface"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/container"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/gguf"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
@@ -70,7 +67,8 @@ func (l *LocalStores) Projector(model Object) (Object, bool) {
 	if !heldRoot.FileID().IsDir() {
 		return Object{}, false
 	}
-	files := projectorFiles{root: heldRoot, huggingFace: store.Program == huggingface.New().Program()}
+	files := projectorFiles{root: heldRoot}
+	files.linked, _ = source.LinkedLayoutOf(l.Adapters, store.Program)
 	modelLocator := filepath.ToSlash(model.Locator)
 	own := func(m content.Manifest) bool {
 		if model.ID != "" && m.ID == model.ID {
@@ -247,9 +245,11 @@ func projectorManifest(m content.Manifest, entry content.Entry, files projectorF
 	return err == nil && (g.Type == "mmproj" || g.Architecture == "clip")
 }
 
+// projectorFiles opens files below a store's root. linked is the store
+// adapter's own link layout, when its layout places links (source.LinkedLayout).
 type projectorFiles struct {
-	root        fileid.Handle
-	huggingFace bool
+	root   fileid.Handle
+	linked source.LinkedLayout
 }
 
 func (files projectorFiles) open(locator string) (fileid.Handle, error) {
@@ -258,8 +258,8 @@ func (files projectorFiles) open(locator string) (fileid.Handle, error) {
 	}
 	read := fileid.Options{Read: true}
 	f, err := files.root.Beneath(locator, read)
-	if files.huggingFace && errors.Is(err, fileid.ErrLink) {
-		f, err = files.openSnapshotBlob(locator, read)
+	if files.linked != nil && errors.Is(err, fileid.ErrLink) {
+		f, err = files.linked.OpenLinked(files.root, locator, read)
 	}
 	if err != nil {
 		return fileid.Handle{}, err
@@ -275,49 +275,6 @@ func (files projectorFiles) open(locator string) (fileid.Handle, error) {
 		return fileid.Handle{}, fs.ErrPermission
 	}
 	return f, nil
-}
-
-var (
-	snapshotCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	snapshotBlob   = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
-)
-
-// openSnapshotBlob admits the leaf symlink used by Hugging Face's cache.
-// Both its parent and its same-repository blob are opened without links.
-func (files projectorFiles) openSnapshotBlob(locator string, read fileid.Options) (fileid.Handle, error) {
-	parts := strings.Split(locator, "/")
-	if len(parts) < 4 || !strings.HasPrefix(parts[0], huggingface.RepoPrefix) ||
-		parts[1] != "snapshots" || !snapshotCommit.MatchString(parts[2]) {
-		return fileid.Handle{}, fileid.ErrLink
-	}
-	parent, err := files.root.Beneath(path.Dir(locator), fileid.Options{})
-	if err != nil {
-		return fileid.Handle{}, err
-	}
-	defer parent.Close()
-	dir, err := os.OpenRoot(parent.FileID().Path())
-	if err != nil {
-		return fileid.Handle{}, err
-	}
-	defer dir.Close()
-	opened, err := dir.Open(".")
-	if err != nil {
-		return fileid.Handle{}, err
-	}
-	defer opened.Close()
-	key, err := fileid.FileKeyOf(opened)
-	if err != nil || key != parent.FileID().Key() {
-		return fileid.Handle{}, fs.ErrPermission
-	}
-	target, err := dir.Readlink(parts[len(parts)-1])
-	if err != nil {
-		return fileid.Handle{}, err
-	}
-	digest, ok := strings.CutPrefix(filepath.ToSlash(target), strings.Repeat("../", len(parts)-2)+"blobs/")
-	if !ok || !snapshotBlob.MatchString(digest) {
-		return fileid.Handle{}, fileid.ErrLink
-	}
-	return files.root.Beneath(path.Join(parts[0], "blobs", digest), read)
 }
 
 func projectorFormat(file io.Reader, name string) bool {

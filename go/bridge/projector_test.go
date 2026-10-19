@@ -126,7 +126,7 @@ func TestAProjectorOfAnotherWidthIsNeverChosen(t *testing.T) {
 }
 
 type projectorSnapshotSwap struct {
-	source.Adapter
+	huggingface.Adapter
 	swap func()
 }
 

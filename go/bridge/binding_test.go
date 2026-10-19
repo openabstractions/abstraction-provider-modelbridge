@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
+	"context"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -224,7 +225,7 @@ func TestLendRefusesAContainerMember(t *testing.T) {
 	eng := engine{name: "lmstudio", root: filepath.Join(base, "engine", bridge.LendDirectory)}
 	b := bridge.New(src, open(t, filepath.Join(base, "state", "lends.json")), bridge.OSLinker(), eng)
 	for _, copy := range []bool{false, true} {
-		got := b.Lend("packages", "pkg.zip!/aligned.gguf", "lmstudio", copy)
+		got := b.Lend(context.Background(), "packages", "pkg.zip!/aligned.gguf", "lmstudio", copy)
 		if got.Outcome != wire.LendOutcomeLinkRefused || got.Lend != nil {
 			t.Fatalf("copy %v: %+v", copy, got)
 		}
@@ -232,7 +233,7 @@ func TestLendRefusesAContainerMember(t *testing.T) {
 	if _, err := os.Stat(eng.root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a refused lend wrote into the engine: %v", err)
 	}
-	if got := b.Lend("packages", "loose.gguf", "lmstudio", false); got.Outcome != wire.LendOutcomeLent {
+	if got := b.Lend(context.Background(), "packages", "loose.gguf", "lmstudio", false); got.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("a loose file still lends: %+v", got)
 	}
 }

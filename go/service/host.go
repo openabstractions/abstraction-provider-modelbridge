@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/user"
 	"path/filepath"
 	"sync"
@@ -22,9 +23,10 @@ import (
 // entries fits well inside it.
 const MaxFrameBytes = 1 << 20
 
-// callBudget bounds one call. A lend walks every store by stat and may copy a
-// file when the caller asked for one.
-const callBudget = 5 * time.Minute
+// LendCallBudget bounds a call whose frame carries no timeout_ms
+// (abstraction-ipc IPC-A1) and caps one that does. A lend walks every store by
+// stat and may copy a file when the caller asked for one.
+const LendCallBudget = 5 * time.Minute
 
 // Host serves one Bridge. Every call rechecks the bound peer: an identity the
 // transport could not obtain is the error code caller_unavailable, one below
@@ -47,9 +49,11 @@ type Host struct {
 	OnError func(error)
 }
 
-// Listen binds endpoint for b and admits only the named runtime programs.
-// A missing designation fails closed before the endpoint is opened.
-func Listen(endpoint string, b *bridge.Bridge, programs ...string) (*Host, error) {
+// Listen serves b on the runtime leaf the starting runtime handed this
+// provider (listen.ListenRuntimeLeaf) and admits only the named runtime
+// programs. A missing designation fails closed before the leaf is taken; a
+// provider started without a runtime leaf serves no lend@1.
+func Listen(b *bridge.Bridge, programs ...string) (*Host, error) {
 	if b == nil {
 		return nil, errors.New("modelbridged: bridge required")
 	}
@@ -70,12 +74,18 @@ func Listen(endpoint string, b *bridge.Bridge, programs ...string) (*Host, error
 	if owner.Uid == "" {
 		return nil, errors.New("modelbridged: service principal unavailable")
 	}
-	l, err := listen.ListenFramed(endpoint, listen.Program)
+	var h *Host
+	l, err := listen.ListenRuntimeLeaf(func(err error) {
+		if h != nil && h.OnError != nil {
+			h.OnError(fmt.Errorf("modelbridged: runtime leaf: %w", err))
+		}
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("modelbridged: %w", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Host{bridge: b, listener: listen.Sessions(l, listen.SessionOptions{MaxSessions: 8}), owner: owner.Uid, programs: allowed, ctx: ctx, cancel: cancel, slots: listen.NewCallAdmission(8)}, nil
+	h = &Host{bridge: b, listener: listen.Sessions(l, listen.SessionOptions{MaxSessions: 8, Capabilities: listen.CapabilityTimeout}), owner: owner.Uid, programs: allowed, ctx: ctx, cancel: cancel, slots: listen.NewCallAdmission(8)}
+	return h, nil
 }
 
 // Close stops accepting and ends calls in progress.
@@ -116,19 +126,25 @@ func (h *Host) Serve(ctx context.Context) error {
 			defer h.workers.Done()
 			defer release()
 			defer conn.Close()
-			callCtx, cancel := context.WithTimeout(h.ctx, callBudget)
+			callCtx, cancel := context.WithTimeout(h.ctx, LendCallBudget)
 			defer cancel()
 			call, err := listen.ReceiveFramed(callCtx, conn, listen.Program, MaxFrameBytes)
 			if call != nil {
 				defer call.Close()
 			}
 			if err == nil {
-				dispatcher := wire.LendingDispatcher{Handler: &receiver{host: h, call: call}}
+				// The handler runs until the caller's timeout_ms or its close,
+				// and a caller past either reads no reply.
+				ctx, done := wire.CallContext(call.WaitContext(), call.Frame)
+				dispatcher := wire.LendingDispatcher{HandlerFor: func(ctx context.Context) wire.Lending { return &receiver{host: h, call: call, ctx: ctx} }}
 				var reply []byte
-				reply, err = dispatcher.ExchangeFrame(call.Frame)
+				reply, err = dispatcher.ExchangeFrameContext(ctx, call.Frame)
 				if err == nil {
-					err = call.Reply(reply)
+					if err = ctx.Err(); err == nil {
+						err = call.Reply(reply)
+					}
 				}
+				done()
 			}
 			if err != nil && h.OnError != nil && h.ctx.Err() == nil {
 				h.OnError(err)
@@ -140,6 +156,7 @@ func (h *Host) Serve(ctx context.Context) error {
 type receiver struct {
 	host *Host
 	call *listen.FramedCall
+	ctx  context.Context
 }
 
 // admit returns nil for the service's own account, forbidden for another
@@ -171,6 +188,7 @@ func (h *Host) admits(peer *identity.Peer) (forbidden bool, err error) {
 		return false, &wire.ServiceError{Code: wire.ServiceErrorCodeIdentityRequired}
 	}
 	for _, allowed := range h.programs {
+		// The runtime leaf admits only the starting runtime's process.
 		if identity.SameSubjectProgram(program, allowed) {
 			return false, nil
 		}
@@ -182,7 +200,7 @@ func (r *receiver) Lend(store, object, engine string, copy_ bool) (wire.LendResu
 	if forbidden, err := r.admit(); err != nil || forbidden {
 		return wire.LendResult{Outcome: wire.LendOutcomeNotPermitted, Detail: "runtime program required"}, err
 	}
-	return r.host.bridge.Lend(store, object, engine, copy_), nil
+	return r.host.bridge.Lend(r.ctx, store, object, engine, copy_), nil
 }
 
 func (r *receiver) Unlend(entry string) (wire.UnlendResult, error) {

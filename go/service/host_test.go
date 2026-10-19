@@ -47,7 +47,12 @@ func TestOnlyDesignatedRuntimeCallsLending(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			endpoint := serviceEndpoint(t)
-			h, err := Listen(endpoint, bridge.New(nil, ledger, bridge.Linker{}), tc.designated)
+			leafDone, err := listen.UseTestRuntimeLeaf(endpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer leafDone()
+			h, err := Listen(bridge.New(nil, ledger, bridge.Linker{}), tc.designated)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,7 +74,7 @@ func TestOnlyDesignatedRuntimeCallsLending(t *testing.T) {
 }
 
 func TestListenRequiresRuntimeProgram(t *testing.T) {
-	if h, err := Listen(serviceEndpoint(t), bridge.New(nil, nil, bridge.Linker{})); h != nil || err == nil {
+	if h, err := Listen(bridge.New(nil, nil, bridge.Linker{})); h != nil || err == nil {
 		t.Fatalf("Listen without designation = %v, %v", h, err)
 	}
 }

@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -146,8 +145,8 @@ func compose(state, config, home, lemonadeBase string, getenv func(string) strin
 	}
 	// This producer has only a Base, with no trusted engine program binding.
 	// Keep the published library default, but never select it in installed code.
+	// Each request is bounded by its lend call's context (Engine.Accept).
 	engineClient := modelobserver.NewClient(nil)
-	engineClient.Timeout = 10 * time.Second
 	engines := []bridge.Engine{
 		bridge.LMStudio{Env: env},
 		bridge.Lemonade{Directory: filepath.Join(state, "lent", "lemonade"), Base: lemonadeBase, Client: engineClient},
@@ -199,7 +198,7 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		fmt.Fprintf(stderr, "modelbridged serve: %v\n", err)
 		return 2
 	}
-	host, err := service.Listen(address, b, programs...)
+	host, err := service.Listen(b, programs...)
 	if err != nil {
 		//unchecked: CLI output; the process exit code, not a returned error, already reports the outcome
 		fmt.Fprintf(stderr, "modelbridged serve: %v\n", err)

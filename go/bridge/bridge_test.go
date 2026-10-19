@@ -1,6 +1,7 @@
 package bridge_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -73,7 +74,7 @@ func (e engine) Root(bridge.Object) (string, error) {
 	return e.root, nil
 }
 
-func (e engine) Accept(string) error {
+func (e engine) Accept(context.Context, string) error {
 	if e.told != nil {
 		*e.told++
 	}
@@ -132,7 +133,7 @@ func TestUnrecordedDestinationIsRefusedWithoutInventingALend(t *testing.T) {
 			}
 			ledger := open(t, ledgerPath)
 			b := bridge.New(src, ledger, linker, eng)
-			got := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+			got := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 			if got.Outcome != wire.LendOutcomeLinkRefused || got.Lend != nil {
 				t.Fatalf("occupied destination: %+v, want link_refused without a lend", got)
 			}
@@ -154,10 +155,10 @@ func TestASymbolicLinkTheSystemRefusesFallsBackToAHardLink(t *testing.T) {
 	told := 0
 	eng.told = &told
 	linker := bridge.OSLinker()
-	linker.Symlink = func(string, string) error { return errors.New("a required privilege is not held by the client") }
+	linker.Symlink = func(string, string) error { return bridge.SymlinkPrivilegeNotHeld }
 	b := bridge.New(src, open(t, ledgerPath), linker, eng)
 
-	result := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+	result := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if result.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("lend %s: %s", result.Outcome, result.Detail)
 	}
@@ -190,13 +191,13 @@ func TestASymbolicLinkTheSystemRefusesFallsBackToAHardLink(t *testing.T) {
 func TestALinkNeitherKindAllowsIsRefusedAndLeavesNothingBehind(t *testing.T) {
 	src, eng, ledgerPath := machine(t)
 	linker := bridge.Linker{
-		Symlink:    func(string, string) error { return errors.New("privilege not held") },
+		Symlink:    func(string, string) error { return bridge.SymlinkPrivilegeNotHeld },
 		Hardlink:   func(string, string) error { return errors.New("hard link never reached") },
 		SameVolume: func(string, string) (bool, error) { return false, nil },
 	}
 	b := bridge.New(src, open(t, ledgerPath), linker, eng)
 
-	result := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+	result := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if result.Outcome != wire.LendOutcomeLinkRefused {
 		t.Fatalf("lend %s: %s", result.Outcome, result.Detail)
 	}
@@ -213,12 +214,12 @@ func TestALinkNeitherKindAllowsIsRefusedAndLeavesNothingBehind(t *testing.T) {
 func TestACopyIsMadeOnlyWhenItIsAskedFor(t *testing.T) {
 	src, eng, ledgerPath := machine(t)
 	linker := bridge.Linker{
-		Symlink:    func(string, string) error { return errors.New("privilege not held") },
+		Symlink:    func(string, string) error { return bridge.SymlinkPrivilegeNotHeld },
 		SameVolume: func(string, string) (bool, error) { return false, nil },
 	}
 	b := bridge.New(src, open(t, ledgerPath), linker, eng)
 
-	result := b.Lend("huggingface", "manifest-1", "lmstudio", true)
+	result := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", true)
 	if result.Outcome != wire.LendOutcomeLent || result.Lend.Kind != wire.LinkCopy {
 		t.Fatalf("lend %s kind %v: %s", result.Outcome, result.Lend, result.Detail)
 	}
@@ -238,7 +239,7 @@ func TestUnlendRemovesTheLinkAndNothingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	lent := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+	lent := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if lent.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("lend %s: %s", lent.Outcome, lent.Detail)
 	}
@@ -269,7 +270,7 @@ func TestUnlendRemovesTheLinkAndNothingElse(t *testing.T) {
 func TestUnlendKeepsAReplacementFile(t *testing.T) {
 	src, eng, ledgerPath := machine(t)
 	b := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
-	lent := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+	lent := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if lent.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("lend: %s: %s", lent.Outcome, lent.Detail)
 	}
@@ -297,14 +298,14 @@ func TestUnlendKeepsAReplacementFile(t *testing.T) {
 func TestRestartCompletesAPlacedIntent(t *testing.T) {
 	src, eng, ledgerPath := machine(t)
 	first := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
-	lent := first.Lend("huggingface", "manifest-1", "lmstudio", false)
+	lent := first.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if lent.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("lend: %s: %s", lent.Outcome, lent.Detail)
 	}
 	stage := filepath.Join(filepath.Dir(lent.Lend.Link), ".openabstractions-stage-"+lent.Lend.ID)
 	recordAsPending(t, ledgerPath, *lent.Lend, stage)
 	second := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
-	if got := second.Lend("huggingface", "manifest-1", "lmstudio", false); got.Outcome != wire.LendOutcomeAlreadyLent || got.Lend == nil || got.Lend.ID != lent.Lend.ID {
+	if got := second.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false); got.Outcome != wire.LendOutcomeAlreadyLent || got.Lend == nil || got.Lend.ID != lent.Lend.ID {
 		t.Fatalf("recovered lend: %+v", got)
 	}
 	if page := second.Lends("", 10); len(page.Lends) != 1 {
@@ -315,7 +316,7 @@ func TestRestartCompletesAPlacedIntent(t *testing.T) {
 func TestRestartReversesAStagedIntent(t *testing.T) {
 	src, eng, ledgerPath := machine(t)
 	first := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
-	lent := first.Lend("huggingface", "manifest-1", "lmstudio", false)
+	lent := first.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if lent.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("lend: %s: %s", lent.Outcome, lent.Detail)
 	}
@@ -331,7 +332,7 @@ func TestRestartReversesAStagedIntent(t *testing.T) {
 	if _, err := os.Lstat(stage); !os.IsNotExist(err) {
 		t.Fatalf("staged file survived recovery: %v", err)
 	}
-	if got := second.Lend("huggingface", "manifest-1", "lmstudio", false); got.Outcome != wire.LendOutcomeLent {
+	if got := second.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false); got.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("lend after recovery: %s: %s", got.Outcome, got.Detail)
 	}
 }
@@ -345,11 +346,11 @@ func TestAnAmbiguousStagedArtifactBlocksRetry(t *testing.T) {
 		return errors.New("process stopped before placement was acknowledged")
 	}}
 	b := bridge.New(src, open(t, ledgerPath), linker, eng)
-	first := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+	first := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if first.Outcome != wire.LendOutcomeUnavailable {
 		t.Fatalf("ambiguous placement: %+v", first)
 	}
-	second := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+	second := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if second.Outcome != wire.LendOutcomeUnavailable {
 		t.Fatalf("retry over pending intent: %+v", second)
 	}
@@ -376,11 +377,11 @@ func TestFailedAbortCannotReportOrdinaryLinkRefusal(t *testing.T) {
 		return bridge.ErrLinkRefused
 	}}
 	b := bridge.New(src, open(t, ledgerPath), linker, eng)
-	result := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+	result := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if result.Outcome != wire.LendOutcomeUnavailable {
 		t.Fatalf("failed abort classified as an ordinary link refusal: %+v", result)
 	}
-	if retry := b.Lend("huggingface", "manifest-1", "lmstudio", false); retry.Outcome != wire.LendOutcomeUnavailable {
+	if retry := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false); retry.Outcome != wire.LendOutcomeUnavailable {
 		t.Fatalf("failed abort allowed a retry over pending intent: %+v", retry)
 	}
 }
@@ -437,7 +438,7 @@ func TestUnlendKeepsPreexistingEmptyDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
-	lent := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+	lent := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if lent.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("lend: %s: %s", lent.Outcome, lent.Detail)
 	}
@@ -460,8 +461,8 @@ func TestLastUnlendPrunesSharedOwnedRoot(t *testing.T) {
 	}
 	src.objects["manifest-2"] = "snapshots/abc/Another-7B-Q4_K.gguf"
 	b := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
-	first := b.Lend("huggingface", "manifest-1", "lmstudio", false)
-	second := b.Lend("huggingface", "manifest-2", "lmstudio", false)
+	first := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
+	second := b.Lend(context.Background(), "huggingface", "manifest-2", "lmstudio", false)
 	if first.Outcome != wire.LendOutcomeLent || second.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("lends: %+v %+v", first, second)
 	}
@@ -483,7 +484,7 @@ func TestLastUnlendPrunesSharedOwnedRoot(t *testing.T) {
 func TestUnlendKeepsAReplacementDirectory(t *testing.T) {
 	src, eng, ledgerPath := machine(t)
 	b := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
-	lent := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+	lent := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if lent.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("lend: %s: %s", lent.Outcome, lent.Detail)
 	}
@@ -517,7 +518,7 @@ func decode(r *http.Request, value any) error { return json.NewDecoder(r.Body).D
 func TestTheLedgerSurvivesARestart(t *testing.T) {
 	src, eng, ledgerPath := machine(t)
 	first := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
-	lent := first.Lend("huggingface", "manifest-1", "lmstudio", false)
+	lent := first.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if lent.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("lend %s: %s", lent.Outcome, lent.Detail)
 	}
@@ -530,7 +531,7 @@ func TestTheLedgerSurvivesARestart(t *testing.T) {
 	if page.Lends[0] != *lent.Lend {
 		t.Fatalf("the entry changed across the restart:\n%+v\n%+v", page.Lends[0], *lent.Lend)
 	}
-	if again := second.Lend("huggingface", "manifest-1", "lmstudio", false); again.Outcome != wire.LendOutcomeAlreadyLent {
+	if again := second.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false); again.Outcome != wire.LendOutcomeAlreadyLent {
 		t.Fatalf("a second lend of the same object read %s, wanted already_lent", again.Outcome)
 	}
 }
@@ -570,12 +571,12 @@ func TestDuplicateLendRequiresItsRecordedPlacement(t *testing.T) {
 			src, eng, ledgerPath := machine(t)
 			ledger := open(t, ledgerPath)
 			b := bridge.New(src, ledger, bridge.OSLinker(), eng)
-			first := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+			first := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 			if first.Outcome != wire.LendOutcomeLent {
 				t.Fatalf("initial lend: %+v", first)
 			}
 			scenario.change(t, first.Lend.Link)
-			got := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+			got := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 			if got.Outcome != wire.LendOutcomeUnavailable || got.Lend != nil {
 				t.Fatalf("duplicate over changed placement: %+v, want unavailable without lend", got)
 			}
@@ -594,7 +595,7 @@ func TestDuplicateLendRequiresItsRecordedPlacement(t *testing.T) {
 
 func TestDuplicateLendRequiresDurableOwnershipReceipt(t *testing.T) {
 	src, eng, ledgerPath := machine(t)
-	first := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng).Lend("huggingface", "manifest-1", "lmstudio", false)
+	first := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng).Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if first.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("initial lend: %+v", first)
 	}
@@ -602,7 +603,7 @@ func TestDuplicateLendRequiresDurableOwnershipReceipt(t *testing.T) {
 	if err := legacy.Add(*first.Lend); err != nil {
 		t.Fatal(err)
 	}
-	got := bridge.New(src, legacy, bridge.OSLinker(), eng).Lend("huggingface", "manifest-1", "lmstudio", false)
+	got := bridge.New(src, legacy, bridge.OSLinker(), eng).Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if got.Outcome != wire.LendOutcomeUnavailable || got.Lend != nil {
 		t.Fatalf("legacy entry without ownership receipt: %+v, want unavailable", got)
 	}
@@ -617,11 +618,11 @@ func TestDuplicateLendReturnsActualKindDespiteCopyPreference(t *testing.T) {
 	linker := bridge.OSLinker()
 	linker.SymlinksRefused = true
 	b := bridge.New(src, ledger, linker, eng)
-	first := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+	first := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if first.Outcome != wire.LendOutcomeLent || first.Lend == nil || first.Lend.Kind != wire.LinkHard {
 		t.Fatalf("initial hard-link lend: %+v", first)
 	}
-	got := b.Lend("huggingface", "manifest-1", "lmstudio", true)
+	got := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", true)
 	if got.Outcome != wire.LendOutcomeAlreadyLent || got.Lend == nil || got.Lend.ID != first.Lend.ID || got.Lend.Kind != wire.LinkHard {
 		t.Fatalf("duplicate with copy requested: %+v, want existing hard-link entry", got)
 	}
@@ -644,7 +645,7 @@ func TestTheRefusalsAreTyped(t *testing.T) {
 		{"no-such-store", "manifest-1", "lmstudio", wire.LendOutcomeUnknownObject},
 		{"", "manifest-1", "lmstudio", wire.LendOutcomeInvalid},
 	} {
-		if got := b.Lend(c.store, c.object, c.engine, false); got.Outcome != c.want {
+		if got := b.Lend(context.Background(), c.store, c.object, c.engine, false); got.Outcome != c.want {
 			t.Errorf("lend %q %q %q read %s, wanted %s", c.store, c.object, c.engine, got.Outcome, c.want)
 		}
 	}
@@ -662,7 +663,7 @@ func TestAnEngineThatCannotBePointedAtItsDirectoryIsUnsupported(t *testing.T) {
 	src, eng, ledgerPath := machine(t)
 	eng.fail = errors.New("Lemonade at http://localhost:8000 did not answer")
 	b := bridge.New(src, open(t, ledgerPath), bridge.OSLinker(), eng)
-	result := b.Lend("huggingface", "manifest-1", "lmstudio", false)
+	result := b.Lend(context.Background(), "huggingface", "manifest-1", "lmstudio", false)
 	if result.Outcome != wire.LendOutcomeUnsupportedEngine {
 		t.Fatalf("lend %s: %s", result.Outcome, result.Detail)
 	}
@@ -695,7 +696,7 @@ func TestLemonadeIsPointedAtTheLentDirectoryThroughItsOwnEndpoint(t *testing.T) 
 	if err != nil || root != directory {
 		t.Fatalf("root %q: %v", root, err)
 	}
-	if err := lemonade.Accept(root); err != nil {
+	if err := lemonade.Accept(context.Background(), root); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
 	if got["extra_models_dir"] != filepath.ToSlash(directory) {
@@ -711,7 +712,7 @@ func TestLemonadeIsPointedAtTheLentDirectoryThroughItsOwnEndpoint(t *testing.T) 
 		_, _ = w.Write([]byte("{\"error\": \"denied\", \"api_key\": \"fixtureSECRET value\"}\n\x1b[31mBearer fixtureTOKEN"))
 	}))
 	defer refusing.Close()
-	err = (bridge.Lemonade{Directory: directory, Base: refusing.URL}).Accept(directory)
+	err = (bridge.Lemonade{Directory: directory, Base: refusing.URL}).Accept(context.Background(), directory)
 	if err == nil {
 		t.Fatal("a Lemonade that refused the setting was accepted")
 	}
@@ -727,7 +728,7 @@ func TestLemonadeIsPointedAtTheLentDirectoryThroughItsOwnEndpoint(t *testing.T) 
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(body))
 		}))
-		err := (bridge.Lemonade{Directory: directory, Base: replying.URL}).Accept(directory)
+		err := (bridge.Lemonade{Directory: directory, Base: replying.URL}).Accept(context.Background(), directory)
 		replying.Close()
 		if err == nil || !strings.HasSuffix(err.Error(), c.Want) {
 			t.Errorf("Lemonade replying %q: %v, want the detail %q", c.In, err, c.Want)

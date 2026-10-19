@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
 // removeOwned moves a name out of the engine's tree before checking identity.
@@ -52,7 +54,7 @@ func removeOwned(path string, expected fileID, directory bool) (bool, error) {
 	case identity != expected:
 		primary = errors.New("modelbridge: path is no longer the lend this service placed")
 	default:
-		if err := os.Remove(quarantined); err == nil {
+		if err := removeName(quarantined, directory); err == nil {
 			return finishQuarantine(q, true, nil)
 		} else {
 			primary = fmt.Errorf("modelbridge: remove owned path %s: %w", quarantined, err)
@@ -124,7 +126,7 @@ func recoverQuarantine(path string, expected fileID, directory bool) error {
 		return err
 	}
 	if identity == expected {
-		if err := os.Remove(quarantined); err != nil {
+		if err := removeName(quarantined, directory); err != nil {
 			return err
 		}
 		return os.Remove(q)
@@ -136,6 +138,15 @@ func recoverQuarantine(path string, expected fileID, directory bool) error {
 		return err
 	}
 	return errors.New("modelbridge: foreign replacement restored after interrupted undo")
+}
+
+// removeName deletes one owned name. A hard-linked lend shares its source's
+// attributes, and layout.Unlink leaves a stored blob's read-only mark on it.
+func removeName(path string, directory bool) error {
+	if directory {
+		return os.Remove(path)
+	}
+	return layout.Unlink(path)
 }
 
 func moveBack(from, to string, directory bool) error {

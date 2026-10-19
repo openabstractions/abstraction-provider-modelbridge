@@ -2,13 +2,13 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
-	"time"
 
 	"github.com/openabstractions/abstraction-facade/go-core/redact"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/adapters/comfyui"
@@ -30,10 +30,11 @@ type Engine interface {
 	// ComfyUI answers one directory per o's classified kind. A refusal here
 	// is unsupported_engine.
 	Root(o Object) (string, error)
-	// Accept points the engine at root, for an engine that has to be told.
-	// It runs on every lend, because the setting is the engine's, not this
-	// provider's, and a person or a restart can change it back.
-	Accept(root string) error
+	// Accept points the engine at root, for an engine that has to be told,
+	// within ctx, the lend call's context. It runs on every lend, because the
+	// setting is the engine's, not this provider's, and a person or a restart
+	// can change it back.
+	Accept(ctx context.Context, root string) error
 }
 
 // LMStudio lends into LM Studio's own models folder, where it borrows the
@@ -58,7 +59,7 @@ func (e LMStudio) Root(Object) (string, error) {
 	return "", errors.New("LM Studio has no models folder on this machine")
 }
 
-func (LMStudio) Accept(string) error { return nil }
+func (LMStudio) Accept(context.Context, string) error { return nil }
 
 // Lemonade lends into one directory this provider owns and tells Lemonade to
 // scan it. Lemonade's own documentation names extra_models_dir as a setting
@@ -70,7 +71,8 @@ type Lemonade struct {
 	Directory string
 	// Base is where Lemonade answers, such as http://localhost:8000.
 	Base string
-	// Client is the HTTP client; nil uses one with a short timeout.
+	// Client is the HTTP client; nil uses http.DefaultClient. The lend call's
+	// context bounds each request.
 	Client *http.Client
 }
 
@@ -89,16 +91,16 @@ func (e Lemonade) Root(Object) (string, error) {
 // Accept writes extra_models_dir through Lemonade's own settings endpoint. A
 // server that is not answering, or one that refuses the setting, leaves the
 // lend refused: this provider never edits another program's configuration file.
-func (e Lemonade) Accept(root string) error {
+func (e Lemonade) Accept(ctx context.Context, root string) error {
 	body, err := json.Marshal(map[string]string{"extra_models_dir": filepath.ToSlash(root)})
 	if err != nil {
 		return err
 	}
 	client := e.Client
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = http.DefaultClient
 	}
-	request, err := http.NewRequest(http.MethodPost, e.Base+"/internal/set", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, e.Base+"/internal/set", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -168,4 +170,4 @@ func (e ComfyUI) Root(o Object) (string, error) {
 	return "", errors.New("ComfyUI has no models folder on this machine")
 }
 
-func (ComfyUI) Accept(string) error { return nil }
+func (ComfyUI) Accept(context.Context, string) error { return nil }

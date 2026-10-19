@@ -1,6 +1,7 @@
 package bridge_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -53,7 +54,7 @@ func TestLendRefusesPickles(t *testing.T) {
 			t.Fatalf("%s resolved: %v", id, err)
 		}
 		for _, copy := range []bool{false, true} {
-			got := b.Lend("comfyui", id, "comfyui", copy)
+			got := b.Lend(context.Background(), "comfyui", id, "comfyui", copy)
 			if got.Outcome != wire.LendOutcomeNotPermitted || got.Lend != nil || !strings.HasPrefix(got.Detail, bridge.ReasonPickle) {
 				t.Fatalf("%s copy %v: %+v", id, copy, got)
 			}
@@ -62,7 +63,7 @@ func TestLendRefusesPickles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(folder, bridge.LendDirectory)); !os.IsNotExist(err) {
 		t.Fatalf("a refused pickle reached ComfyUI's folder: %v", err)
 	}
-	if got := b.Lend("comfyui", "upscale_models/ggml-upscaler.bin", "comfyui", false); got.Outcome != wire.LendOutcomeLent {
+	if got := b.Lend(context.Background(), "comfyui", "upscale_models/ggml-upscaler.bin", "comfyui", false); got.Outcome != wire.LendOutcomeLent {
 		t.Fatalf("a GGUF .bin: %+v", got)
 	}
 	// whisper.cpp's ggml .bin is a model format, never a pickle (LS-1,
