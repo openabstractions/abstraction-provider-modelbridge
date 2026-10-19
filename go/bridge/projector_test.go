@@ -3,6 +3,7 @@ package bridge_test
 import (
 	"encoding/binary"
 	"errors"
+	"github.com/openabstractions/abstraction-provider-modelbridge/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -77,7 +78,7 @@ func hfObject(t *testing.T, src *bridge.LocalStores, repo, file string) bridge.O
 // the model: the model's projector is that sibling, F16 before BF16, and a
 // repository with no projector names none.
 func TestAHuggingFaceModelFindsItsSiblingProjector(t *testing.T) {
-	home := t.TempDir()
+	home := personfolders.TempDir(t)
 	hfSnapshot(t, home, "Vision-GGUF", map[string][]byte{
 		"Vision-35B-A3B-UD-Q4_K_XL.gguf": textModel(2048),
 		"Vision-35B-A3B-Q8_0.gguf":       textModel(2048),
@@ -102,7 +103,7 @@ func TestAHuggingFaceModelFindsItsSiblingProjector(t *testing.T) {
 // A directory holding two families pairs a projector only with the model
 // whose embedding width it projects to.
 func TestAProjectorOfAnotherWidthIsNeverChosen(t *testing.T) {
-	home := t.TempDir()
+	home := personfolders.TempDir(t)
 	hfSnapshot(t, home, "Mixed-GGUF", map[string][]byte{
 		"alpha-Q4_K_M.gguf": textModel(2048),
 		"beta-Q4_K_M.gguf":  textModel(4096),
@@ -116,7 +117,7 @@ func TestAProjectorOfAnotherWidthIsNeverChosen(t *testing.T) {
 		t.Fatalf("beta projector = %+v %v", got, ok)
 	}
 	model := hfObject(t, src, "Mixed-GGUF", "alpha-Q4_K_M.gguf")
-	model.Path = filepath.Join(t.TempDir(), "foreign.gguf")
+	model.Path = filepath.Join(personfolders.TempDir(t), "foreign.gguf")
 	if err := os.WriteFile(model.Path, textModel(4096), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +144,7 @@ func TestProjectorRefusesSnapshotDirectoryAliases(t *testing.T) {
 
 func projectorDirectoryReplacement(t *testing.T, inside bool) {
 	t.Helper()
-	home, outside := t.TempDir(), t.TempDir()
+	home, outside := personfolders.TempDir(t), personfolders.TempDir(t)
 	hfSnapshot(t, home, "Vision-GGUF", map[string][]byte{
 		"Vision-35B-Q8_0.gguf": textModel(2048),
 		"mmproj-F16.gguf":      projector(2048),
@@ -179,7 +180,7 @@ func projectorDirectoryReplacement(t *testing.T, inside bool) {
 }
 
 func TestProjectorUsesHuggingFaceBlobLinkInsideStore(t *testing.T) {
-	home := t.TempDir()
+	home := personfolders.TempDir(t)
 	hfSnapshot(t, home, "Vision-GGUF", map[string][]byte{
 		"Vision-35B-Q8_0.gguf": textModel(2048),
 		"mmproj-F16.gguf":      projector(2048),

@@ -2,6 +2,7 @@ package bridge_test
 
 import (
 	"errors"
+	"github.com/openabstractions/abstraction-provider-modelbridge/go/internal/personfolders"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestResolveOllamaUnreadableChildIsNotSkipped(t *testing.T) {
-	root := t.TempDir()
+	root := personfolders.TempDir(t)
 	for _, name := range []string{"blocked", "gguf"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte("GGUFtiny"), 0600); err != nil {
 			t.Fatal(err)
