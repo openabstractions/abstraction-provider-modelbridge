@@ -79,8 +79,14 @@ type LocalStores struct {
 	Adapters []source.Adapter
 }
 
-// NewLocalStores reads env with every adapter in report order.
+// NewLocalStores reads env with every adapter in report order. It reads
+// GGUF headers as the inventory does (inventoryd environment): a header
+// names a descriptor's architecture and context, and so its manifest id,
+// the id a model host's allowlist and the router carry.
 func NewLocalStores(env source.Env) *LocalStores {
+	if env.Headers == nil {
+		env.Headers = source.NewHeaders()
+	}
 	return &LocalStores{Env: env, Adapters: snapshot.Adapters()}
 }
 

@@ -55,8 +55,8 @@ func TestRuntimeDesignationComesFromProviderInstallation(t *testing.T) {
 			t.Fatal(err)
 		}
 		programs, err = runtimeProgramsAt(filepath.Join(dir, "modelbridged.exe"), "")
-		if err != nil || len(programs) != 2 || programs[1] != identity.CanonicalProgramPath(windowless) {
-			t.Fatalf("windowless runtime = %v, %v", programs, err)
+		if err != nil || len(programs) != 1 || programs[0] != identity.CanonicalProgramPath(installed) {
+			t.Fatalf("the windowless stub is no runtime program: %v, %v", programs, err)
 		}
 	}
 	explicit := filepath.Join(t.TempDir(), "custom-runtime")

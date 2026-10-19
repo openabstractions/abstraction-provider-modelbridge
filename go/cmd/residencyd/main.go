@@ -183,7 +183,13 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 	// longer holds leaves the record, so the next listing hashes it again.
 	env.Digests = source.NewDigestReader(env.DigestRecordPath())
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
-	options := residency.Options{Resolver: storesResolver{bridge.NewLocalStores(env)}, Authorize: residency.RequireBorrowRights(authorize, borrowRightsClient(getenv)),
+	rightsClient := borrowRightsClient(getenv)
+	if rightsClient == nil {
+		// Without the starting runtime's leaf and its Rights endpoint every
+		// loan reads unavailable; the line names why.
+		logger.Warn("no Rights client: residencyd was started without the runtime's leaf or Rights endpoint, and every loan reads unavailable")
+	}
+	options := residency.Options{Resolver: storesResolver{bridge.NewLocalStores(env)}, Authorize: residency.RequireBorrowRights(authorize, rightsClient),
 		Logf: func(format string, a ...any) { logger.Info(fmt.Sprintf(format, a...)) },
 		Disproved: func(model string, p residency.Part) {
 			if env.Digests.Forget(p.Extent.Path) {

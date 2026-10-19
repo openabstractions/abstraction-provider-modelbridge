@@ -244,10 +244,8 @@ func runtimeProgramsAt(self, configured string) ([]string, error) {
 		if runtime.GOOS == "windows" {
 			name += ".exe"
 		}
+		// The windowless stub makes no OA call.
 		names = append(names, filepath.Join(dir, name))
-		if runtime.GOOS == "windows" {
-			names = append(names, filepath.Join(dir, "openabstractionsw.exe"))
-		}
 	}
 	var programs []string
 	for _, name := range names {
