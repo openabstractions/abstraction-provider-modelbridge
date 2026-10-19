@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/openabstractions/abstraction-storage/go/modelfiles"
 )
 
@@ -93,4 +95,38 @@ func TestLiveReadCeiling(t *testing.T) {
 	run("read, copied once (as an upload)", 12, 16<<20, copying)
 	run("read, copied and hashed (the fill without GPU)", 12, 16<<20, hashing|copying)
 	run("read, copied and hashed", 24, 16<<20, hashing|copying)
+	// The lender holds a section of the file through the fill, and a
+	// borrower maps a view of it; a read that bypasses the file cache may
+	// first have the cache manager flush the range of a file with a section.
+	withSection(t, path, false, func() { run("read alone, a section of the file held", 12, 16<<20, 0) })
+	withSection(t, path, true, func() { run("read alone, a view of the file mapped", 12, 16<<20, 0) })
+	run("read alone, again without a section", 12, 16<<20, 0)
+}
+
+// withSection runs f while a read-only section of path is held, with a
+// view of the whole file mapped when view is set.
+func withSection(t *testing.T, path string, view bool, f func()) {
+	t.Helper()
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	section, err := windows.CreateFileMapping(h, nil, windows.PAGE_READONLY, 0, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(section)
+	if view {
+		at, err := windows.MapViewOfFile(section, windows.FILE_MAP_READ, 0, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer windows.UnmapViewOfFile(at)
+	}
+	f()
 }
