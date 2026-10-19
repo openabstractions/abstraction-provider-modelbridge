@@ -109,10 +109,16 @@ type residencydFixture struct {
 	endpoint   string
 	client     *loan.BorrowingClient
 	policyPath string
-	rightsHost *authorization.Host
-	decisions  *atomic.Int64
-	set        func(model string, permit bool)
-	stop       func() string
+	// writePolicy replaces the policy file's bytes and has the listener's
+	// policy read them before it returns: the policy's hold of the old
+	// bytes learns of a change from a folder notice that can arrive after a
+	// decision (rights decision_held.go), so a direct write alone races
+	// the next Borrow.
+	writePolicy func(data []byte)
+	rightsHost  *authorization.Host
+	decisions   *atomic.Int64
+	set         func(model string, permit bool)
+	stop        func() string
 }
 
 // startResidencyd starts residencyd serve over home with values as its
@@ -142,6 +148,14 @@ func startResidencyd(t *testing.T, home string, values map[string]string, args .
 	policy, err := rights.LoadDecisionPolicy(f.policyPath, []string{storage.BorrowAction})
 	if err != nil {
 		t.Fatal(err)
+	}
+	f.writePolicy = func(data []byte) {
+		t.Helper()
+		if err := os.WriteFile(f.policyPath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		//unchecked: an unreadable state is what an outage writes; the read is what matters
+		policy.CheckState(context.Background())
 	}
 	f.set = func(model string, permit bool) {
 		t.Helper()
@@ -272,17 +286,13 @@ func TestResidencydLendsAStoreModelByManifestID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(policyPath, []byte("unavailable"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	f.writePolicy([]byte("unavailable"))
 	before = decisions.Load()
 	got, err = client.Borrow(model, "outage", []loan.Delivery{loan.DeliveryMapping}, nil, "")
 	if err != nil || got.Outcome != loan.BorrowOutcomeUnavailable || got.Loan != nil || decisions.Load() != before+2 {
 		t.Fatalf("outage Borrow = %+v, %v, decisions %d", got, err, decisions.Load()-before)
 	}
-	if err := os.WriteFile(policyPath, goodPolicy, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	f.writePolicy(goodPolicy)
 	newModel, _ := ollamaStore(t, home, append(modelBytes(t), 1))
 	if newModel == model {
 		t.Fatal("replaced store manifest kept the old id")

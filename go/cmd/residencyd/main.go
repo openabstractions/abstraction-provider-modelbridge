@@ -189,12 +189,16 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		// loan reads unavailable; the line names why.
 		logger.Warn("no Rights client: residencyd was started without the runtime's leaf or Rights endpoint, and every loan reads unavailable")
 	}
+	// catalogue is OA's model catalogue, when residencyd was given the
+	// model store; a disproved file is marked damaged in it.
+	var catalogue *modelpack.Catalogue
 	options := residency.Options{Resolver: storesResolver{bridge.NewLocalStores(env)}, Authorize: residency.RequireBorrowRights(authorize, rightsClient),
 		Logf: func(format string, a ...any) { logger.Info(fmt.Sprintf(format, a...)) },
 		Disproved: func(model string, p residency.Part) {
 			if env.Digests.Forget(p.Extent.Path) {
 				logger.Warn("a recorded digest failed its proof; the model is read from its file and the file is hashed again", "model", model, "role", p.Role)
 			}
+			markDamaged(catalogue, logger, model, p)
 		}}
 	if options.Records, err = modelfiles.OpenSpanRecords(filepath.Join(*state, "spans")); err != nil {
 		logger.Warn("span records unavailable; every fill hashes its model whole", "error", err)
@@ -240,7 +244,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 		if l, err := modelpack.OpenLoader(*modelStore, modelpack.LoaderOptions{Name: "residency", Profile: "residency",
 			Missing: errors.New("no NPU decoding kit is installed"),
 			Logf:    func(format string, a ...any) { logger.Info(fmt.Sprintf(format, a...)) }}); err == nil {
-			options.Packages = l
+			options.Packages, catalogue = l, l.Catalogue()
 		} else {
 			logger.Info("model packages: every part fills from where it is held", "error", err)
 		}

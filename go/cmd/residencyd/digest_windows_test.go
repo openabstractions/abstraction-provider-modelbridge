@@ -15,6 +15,7 @@ import (
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/snapshot"
 	"github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
@@ -27,7 +28,8 @@ import (
 // file rewritten after its digest was recorded, with its size and held-file
 // stamp kept, refuses the Borrow and lends nothing. Its digest leaves the
 // record, so the next listing hashes the file again and the next Borrow finds
-// no published digest.
+// no published digest. The file is marked damaged in OA's model catalogue,
+// as a file read by its path, for the runtime to tell the person.
 func TestResidencydNeverLendsAFileRewrittenAfterItsDigestWasRecorded(t *testing.T) {
 	if err := identity.CanEver(listen.Program); err != nil {
 		t.Skip("Program proof unavailable")
@@ -78,11 +80,23 @@ func TestResidencydNeverLendsAFileRewrittenAfterItsDigestWasRecorded(t *testing.
 		t.Skip("this volume does not keep a rewritten file's stamp")
 	}
 
+	store := filepath.Join(values["LOCALAPPDATA"], "openabstractions", "runtime-v1", "models", "catalogue")
+	if err := os.MkdirAll(filepath.Dir(store), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Dir: store, KeepPlain: true, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := startResidencyd(t, home, values, "--config", config)
 	f.set(model, true)
 	got, err := f.client.Borrow(model, "chat engine", []loan.Delivery{loan.DeliveryMapping}, nil, "")
 	if err != nil || got.Outcome == loan.BorrowOutcomeLent || got.Loan != nil {
 		t.Fatalf("Borrow of a rewritten file = %+v, %v", got, err)
+	}
+	if e, ok := catalogue.Lookup("sha256:" + hex.EncodeToString(sum[:])); !ok || !e.PathReaders || len(e.Representations) != 1 ||
+		!e.Representations[0].Damaged || !strings.EqualFold(e.Representations[0].Path, weights) {
+		t.Fatalf("the disproved file's catalogue entry: %+v, %v", e, ok)
 	}
 	if _, ok := source.NewDigestReader(record).Recorded(weights, info.Size(), info.ModTime()); ok {
 		t.Fatal("the disproved digest stayed recorded")

@@ -70,6 +70,14 @@ func (v vulkanDevice) FillRange(a residency.Allocation, off, n int64, src io.Rea
 	return sum, gone(err)
 }
 
+func (v vulkanDevice) Upload(a residency.Allocation, off int64, b []byte) error {
+	va, err := allocationOf(a)
+	if err != nil {
+		return err
+	}
+	return gone(v.d.Upload(va, off, b))
+}
+
 func (v vulkanDevice) ReadBack(a residency.Allocation, off, n int64, w io.Writer) error {
 	va, err := allocationOf(a)
 	if err != nil {
